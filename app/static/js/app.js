@@ -489,7 +489,7 @@
 
   const DAILY_NOTIFY_HINT = {
     change: '只有 CF 点发生变化时才逐账号推送，没变化就不打扰',
-    always: '每轮采集结束后发一条汇总，包含全部账号的当前 CF 点与变动，可在 Webhook 页单独开关'
+    always: '每轮采集结束后发一条汇总，包含全部账号的当前 CF 点、各自变动与合计变化，可在 Webhook 页单独开关'
   };
 
   function syncScheduleChips() {
@@ -1017,6 +1017,27 @@
       res.textContent = d.ok ? '✓ ' + (d.detail || '') : '✗ ' + (d.message || '') + (d.detail ? ' · ' + d.detail : '');
       res.style.color = d.ok ? '#12a150' : '#e5484d';
       toast(d.ok ? '测试推送已发送' : (d.message || '推送失败'), d.ok ? 'ok' : 'bad', 5000);
+    };
+
+    /* 采集设置 → 定时采集的「测试Webhook」：
+       用已保存的配置真实发一条汇总推送（scene=digest），
+       正文与「每次采集后都提醒」到点收到的一致，方便先确认地址、加签和排版。 */
+    $('#btnDigestTest').onclick = async () => {
+      const btn = $('#btnDigestTest');
+      const res = $('#digestTestResult');
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spin"></span>发送中…';
+      res.textContent = '';
+      res.style.color = '';
+      const d = await api('/api/webhook/test', { method: 'POST', body: { scene: 'digest' } });
+      btn.disabled = false;
+      btn.innerHTML = '<svg><use href="#i-send"/></svg>测试Webhook';
+      const warn = d.warnings && d.warnings.length ? '（' + d.warnings.join('；') + '）' : '';
+      res.textContent = d.ok
+        ? '✓ 已发送' + (d.detail ? ' · ' + d.detail : '') + warn
+        : '✗ ' + (d.message || '发送失败') + (d.detail ? ' · ' + d.detail : '');
+      res.style.color = d.ok ? '#12a150' : '#e5484d';
+      toast(d.ok ? '测试 Webhook 已发送' : (d.message || '推送失败'), d.ok ? 'ok' : 'bad', 5000);
     };
 
     $('#logFilter').onchange = loadLogs;

@@ -270,6 +270,9 @@ select { appearance: none; background-image: url("data:image/svg+xml;charset=utf
 .form-actions { display: flex; gap: 9px; align-items: center; padding: 14px 18px; border-top: 1px solid var(--line); background: var(--panel-2); }
 .form-actions .spacer { flex: 1; }
 
+/* 表单里的一行按钮 + 结果提示（如定时采集的「测试Webhook」） */
+.inline-actions { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; margin-top: 2px; }
+
 /* ------------------------------------------------------------ 事件流 */
 .event-mini { display: flex; flex-direction: column; }
 .event-mini .ev {

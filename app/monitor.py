@@ -78,6 +78,8 @@ STATUS_TEXT = {
     "error": "采集失败",
     "busy": "查询繁忙",
     "missing": "账号不存在",
+    "unknown": "待检测",
+    "disabled": "已停用",
 }
 
 
@@ -149,6 +151,66 @@ def _delta_note(before, after):
     if diff == 0:
         return "（持平）"
     return "（%s）" % ("+%d" % diff if diff > 0 else str(diff))
+
+
+def build_digest(results):
+    """
+    把一轮采集结果汇总成一条“定时采集”推送。
+
+    参数 results 与 _notify_digest 一致：每项是
+        {"account": 采集前的账号快照（要取 name / cfpoint）, "result": check_account 的返回值}
+    返回 {"title", "message", "total", "before_total", "delta", "ok_count"}：
+
+    total        本轮合计（只累加采集成功的账号）
+    before_total 同一批账号采集前的合计，用于算出“合计数量的变化”
+    delta        total - before_total；有账号缺采集前数据（首次采集）时为 None
+
+    真正的到点推送和「采集设置 → 测试Webhook」共用这一段文案，
+    保证测试时看到的样式与正式收到的一模一样；改格式只需要改这里。
+    """
+    lines = []
+    total = 0          # 本轮合计
+    before_total = 0   # 参与合计的同一批账号在采集前的值
+    scored = 0         # 真正计入合计的账号数（有明确 CF 点）
+    comparable = True  # 有账号缺采集前数据时置 False，此时放弃算合计变化
+    ok_count = 0
+    for item in results:
+        account = item.get("account") or {}
+        result = item.get("result") or {}
+        name = account.get("name") or "未命名账号"
+        point = result.get("cfpoint")
+        if result.get("ok"):
+            ok_count += 1
+            if point is not None:
+                total += point
+                scored += 1
+                before = account.get("cfpoint")
+                if before is None:
+                    # 首次采集没有“变化前”，任何合计差值都会失真，索性不做对比
+                    comparable = False
+                else:
+                    before_total += before
+            lines.append("%s：%s%s" % (name, _fmt(point),
+                                       _delta_note(account.get("cfpoint"), point)))
+        else:
+            lines.append("%s：%s｜%s" % (name, _status_text(result.get("status")),
+                                        str(result.get("message") or "无详情")[:80]))
+
+    # 合计变化：只有“全部计入合计的账号都有历史值”时才有意义
+    delta = (total - before_total) if (comparable and scored) else None
+    if delta is None:
+        before_total = None
+        total_note = ""
+    else:
+        total_note = _delta_note(before_total, total)
+
+    message = ("【CF点监控】合计 %s%s\n%s\n成功 %d/%d\n时间：%s"
+               % (_fmt(total), total_note, "\n".join(lines),
+                  ok_count, len(results), db.now_str()))
+
+    title = "定时采集：%d 个账号 · 合计 %s" % (len(results), _fmt(total))
+    return {"title": title, "message": message, "total": total,
+            "before_total": before_total, "delta": delta, "ok_count": ok_count}
 
 
 class Monitor:
@@ -493,32 +555,16 @@ class Monitor:
 
         results 里每项是 {"account": 采集前的账号快照, "result": check_account 的返回值}，
         保留采集前快照是为了和本轮结果对比算变动。
+        文案由模块级 build_digest 统一生成，测试 Webhook 也复用同一份。
         """
         settings = settings or db.get_settings()
-        lines = []
-        total = 0
-        ok_count = 0
-        for item in results:
-            account = item["account"]
-            result = item["result"]
-            point = result.get("cfpoint")
-            if result.get("ok"):
-                ok_count += 1
-                if point is not None:
-                    total += point
-                lines.append("%s：%s%s" % (account["name"], _fmt(point),
-                                           _delta_note(account.get("cfpoint"), point)))
-            else:
-                lines.append("%s：%s｜%s" % (account["name"], _status_text(result.get("status")),
-                                            str(result.get("message") or "无详情")[:80]))
-
-        message = ("【定时采集】%s\n%s\n——\n合计 %s CF点 · 成功 %d/%d\n时间：%s"
-                   % (datetime.now().strftime("%Y-%m-%d %H:%M"), "\n".join(lines),
-                      _fmt(total), ok_count, len(results), db.now_str()))
-        title = "定时采集：%d 个账号 · 合计 %s" % (len(results), _fmt(total))
-        # 汇总不属于某一个账号，account_id 传 None，事件日志里按“全部账号”展示
-        self._notify("digest", title, message, {"id": None, "name": "全部账号"},
-                     after=total, settings=settings)
+        digest = build_digest(results)
+        # 汇总不属于某一个账号，account_id 传 None，事件日志里按“全部账号”展示。
+        # before / delta 传的是“合计”的前后对比，这样 {{before}} {{delta}} 这类
+        # 模板变量在 digest 场景下也有意义（首次采集算不出对比时为 None）。
+        self._notify("digest", digest["title"], digest["message"], {"id": None, "name": "全部账号"},
+                     before=digest["before_total"], after=digest["total"],
+                     delta=digest["delta"], settings=settings)
 
     def _notify(self, event, title, message, account, before=None, after=None,
                 delta=None, settings=None, extra=""):

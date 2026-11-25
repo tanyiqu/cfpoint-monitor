@@ -218,7 +218,7 @@
               </div>
               <div class="field">
                 <label class="switch"><input type="checkbox" data-setting="notify_on_digest"><span class="track"></span><span class="txt">定时采集汇总</span></label>
-                <div class="hint">定时采集选「每次采集后都提醒」时，每轮发一条全部账号的当前数据</div>
+                <div class="hint">定时采集选「每次采集后都提醒」时，每轮发一条全部账号的当前数据与合计变化</div>
               </div>
             </div>
           </div>
@@ -314,6 +314,16 @@
                   </div>
                   <input type="hidden" data-setting="daily_notify_mode" id="dailyNotifyMode">
                   <div class="hint" id="dailyNotifyHint"></div>
+
+                  <!-- 用当前已保存的 Webhook 配置发一条真实推送，正文与「每次采集后都提醒」
+                       的汇总完全一致，用来验证群机器人 / 自建服务的地址、加签与格式是否正常 -->
+                  <div class="inline-actions">
+                    <button class="btn btn-sm" id="btnDigestTest"><svg><use href="#i-send"/></svg>测试Webhook</button>
+                    <button class="btn btn-sm btn-ghost" data-goto="webhook">去配置 Webhook</button>
+                    <span class="small muted" id="digestTestResult"></span>
+                  </div>
+                  <div class="hint">测试会用<b>已保存</b>的 Webhook 配置真实发送一条汇总推送，
+                    不采集接口、不改动任何账号数据。若提示未配置地址，先去 Webhook 页填写并保存。</div>
                 </div>
               </div>
             </div>

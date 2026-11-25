@@ -19,7 +19,7 @@ CF 点监控 —— Flask 后端。
     POST   /api/accounts/<id>/refresh  立即采集一次并落库
     POST   /api/accounts/<id>/keepalive 手动保活
     POST   /api/settings             保存配置
-    POST   /api/webhook/test         测试推送
+    POST   /api/webhook/test         测试推送（scene=change 变动样例 / digest 定时汇总样例）
     GET    /api/events               事件日志
     POST   /api/events/clear         清空日志
 """
@@ -507,26 +507,90 @@ def api_settings_save():
                     "settings": db.get_settings(), "warnings": warnings})
 
 
+def _digest_test_results():
+    """
+    拼一份「定时采集汇总」的测试素材，供 /api/webhook/test 的 digest 场景使用。
+
+    有启用账号时直接读库里的真实数据（本轮视为“持平”），让测试推送和用户
+    实际会收到的内容尽量一致；一个账号都没有时退回一组演示数据，
+    保证按钮在刚装好、还没添加账号时也能验证 Webhook 是否通。
+    返回结构与 monitor._poll_all 传给 _notify_digest 的 results 相同。
+    """
+    accounts = db.list_accounts(enabled_only=True)
+    if not accounts:
+        return [
+            {"account": {"name": "主号", "cfpoint": 3956},
+             "result": {"ok": True, "cfpoint": 4000, "status": "ok", "message": "查询成功"}},
+            {"account": {"name": "小号", "cfpoint": 1200},
+             "result": {"ok": True, "cfpoint": 1200, "status": "ok", "message": "查询成功"}},
+            {"account": {"name": "朋友号", "cfpoint": None},
+             "result": {"ok": False, "cfpoint": None, "status": "expired",
+                        "message": "登录态失效"}},
+        ]
+
+    results = []
+    for acc in accounts:
+        point = acc.get("cfpoint")
+        status = acc.get("status") or "unknown"
+        if status == "ok" and point is not None:
+            results.append({
+                "account": acc,
+                "result": {"ok": True, "cfpoint": point, "status": "ok", "message": "查询成功"},
+            })
+        else:
+            results.append({
+                "account": acc,
+                "result": {
+                    "ok": False,
+                    "cfpoint": point,
+                    "status": status,
+                    "message": acc.get("status_msg") or "尚未成功采集过",
+                },
+            })
+    return results
+
+
 @app.post("/api/webhook/test")
 def api_webhook_test():
+    """
+    发送一条**真实**的测试推送（不是本地渲染，会打到配置的 Webhook 地址）。
+
+    body.scene 决定文案场景：
+        change（默认）模拟一次 CF 点变动，与 Webhook 页的「发送测试」一致；
+        digest         模拟定时采集汇总，对应「采集设置 → 测试Webhook」。
+    body 里如果带了完整的配置项（Webhook 页未保存的表单值）会临时覆盖，
+    但不会写库；只传 scene 时一律使用已保存的配置。
+    """
     data = body_json()
+    scene = str(data.get("scene") or "change").strip()
     values, warnings = validate_settings(data) if data else (db.get_settings(), [])
     settings = db.get_settings()
     settings.update(values)
     if not settings.get("webhook_url"):
         return err("请先填写 Webhook 地址")
 
-    demo = {"id": 0, "name": "测试账号", "role_name": "测试角色", "openid": "TEST0000"}
-    ctx = webhook.make_context(
-        "test", "CF点监控 · 测试推送",
-        "【CF点监控】这是一条测试推送\n账号：测试账号\n示例变动：3956 → 4000（+44）\n时间：%s"
-        % db.now_str(),
-        account=demo, before=3956, after=4000, delta=44, extra="+44")
+    if scene == "digest":
+        digest = monitor_mod.build_digest(_digest_test_results())
+        ctx = webhook.make_context("digest", digest["title"], digest["message"],
+                                   account={"id": None, "name": "全部账号"},
+                                   before=digest["before_total"], after=digest["total"],
+                                   delta=digest["delta"])
+        if settings.get("webhook_enabled") != "1":
+            # 测试照样发，但提醒一下：总开关没开时正式推送仍会被跳过
+            warnings.append("Webhook 总开关未启用，正式推送仍会被跳过")
+    else:
+        demo = {"id": 0, "name": "测试账号", "role_name": "测试角色", "openid": "TEST0000"}
+        ctx = webhook.make_context(
+            "test", "CF点监控 · 测试推送",
+            "【CF点监控】这是一条测试推送\n账号：测试账号\n示例变动：3956 → 4000（+44）\n时间：%s"
+            % db.now_str(),
+            account=demo, before=3956, after=4000, delta=44, extra="+44")
+
     ok, detail = webhook.send(settings, ctx)
     if ok is None:
         return err(detail or "推送未发送")
     return jsonify({"ok": bool(ok), "message": "推送成功" if ok else "推送失败",
-                    "detail": detail, "warnings": warnings})
+                    "scene": scene, "detail": detail, "warnings": warnings})
 
 
 @app.post("/api/monitor/pause")
