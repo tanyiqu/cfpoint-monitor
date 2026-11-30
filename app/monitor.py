@@ -204,9 +204,17 @@ def build_digest(results):
     else:
         total_note = _delta_note(before_total, total)
 
-    message = ("【CF点监控】合计 %s%s\n%s\n成功 %d/%d\n时间：%s"
-               % (_fmt(total), total_note, "\n".join(lines),
-                  ok_count, len(results), db.now_str()))
+    # message = ("【CF】合计 %s%s\n%s\n——\n成功 %d/%d\n时间：%s"
+    #            % (_fmt(total), total_note, "\n".join(lines),
+    #               ok_count, len(results), db.now_str()))
+
+    message = f"""
+【CF监控】合计 {_fmt(total)}{total_note}
+{"\n".join(lines)}
+——
+成功 {ok_count}/{len(results)}
+时间：{db.now_str()}
+""".strip()
 
     title = "定时采集：%d 个账号 · 合计 %s" % (len(results), _fmt(total))
     return {"title": title, "message": message, "total": total,
