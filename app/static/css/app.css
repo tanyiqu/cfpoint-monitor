@@ -270,7 +270,7 @@ select { appearance: none; background-image: url("data:image/svg+xml;charset=utf
 .form-actions { display: flex; gap: 9px; align-items: center; padding: 14px 18px; border-top: 1px solid var(--line); background: var(--panel-2); }
 .form-actions .spacer { flex: 1; }
 
-/* 表单里的一行按钮 + 结果提示（如定时采集的「测试Webhook」） */
+/* 表单里的一行按钮 + 结果提示（如「测试Webhook」） */
 .inline-actions { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; margin-top: 2px; }
 
 /* ------------------------------------------------------------ 事件流 */
@@ -384,6 +384,25 @@ select { appearance: none; background-image: url("data:image/svg+xml;charset=utf
 .divider { height: 1px; background: var(--line); margin: 4px 0; }
 .section-title { font-size: 13px; font-weight: 650; color: var(--text); margin: 2px 0 12px; display: flex; align-items: center; gap: 8px; }
 .section-title .tag { font-size: 11px; font-weight: 500; color: var(--text-3); }
+
+/* 采集方式分区：标题栏带开关，关掉时整块弱化但不锁死 */
+.sub-block { border: 1px solid var(--line); border-radius: 12px; margin-bottom: 14px; background: #fff; overflow: hidden; }
+.sub-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 13px 16px; }
+.sub-head .sub-title { font-size: 13.5px; font-weight: 650; color: var(--text); }
+.sub-head .sub-note { font-size: 11.5px; color: var(--text-3); margin-top: 3px; line-height: 1.5; }
+.sub-body { border-top: 1px solid var(--line); padding: 16px; }
+.sub-block.off { background: #fafbfc; }
+.sub-block.off .sub-head .sub-title { color: var(--text-3); }
+.sub-block.off .sub-body { opacity: .55; }
+
+/* 预览抽屉里的「每 24 小时记录」 */
+.daily-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.daily-list .d-item { display: flex; align-items: baseline; gap: 6px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 9px; background: #fafbfc; font-size: 12px; }
+.daily-list .d-day { color: var(--text-3); font-family: var(--mono); font-size: 11px; }
+.daily-list .d-item b { font-size: 13px; font-variant-numeric: tabular-nums; }
+.daily-list .d-delta { font-size: 11px; }
+.daily-list .d-delta.up { color: #e5484d; }
+.daily-list .d-delta.down { color: #12a150; }
 
 @media (max-width: 1080px) {
   .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

@@ -19,7 +19,7 @@ CF 点监控 —— Flask 后端。
     POST   /api/accounts/<id>/refresh  立即采集一次并落库
     POST   /api/accounts/<id>/keepalive 手动保活
     POST   /api/settings             保存配置
-    POST   /api/webhook/test         测试推送（scene=change 变动样例 / digest 定时汇总样例）
+    POST   /api/webhook/test         测试推送（scene=realtime 变动样例 / fixed 每日汇总样例）
     GET    /api/events               事件日志
     POST   /api/events/clear         清空日志
 """
@@ -27,7 +27,6 @@ CF 点监控 —— Flask 后端。
 import argparse
 import json
 import os
-import re
 import threading
 import time
 from datetime import datetime
@@ -52,10 +51,12 @@ monitor = monitor_mod.monitor
 
 WEBHOOK_TYPES = ["generic", "wecom", "dingtalk", "feishu", "serverchan", "bark", "custom"]
 
-# 采集模式：interval=实时采集（按间隔轮询）/ daily=定时采集（每天固定时间点）
-SCHEDULE_MODES = ["interval", "daily"]
-# 定时采集的提醒方式：change=仅在有变化时提醒 / always=每次采集后汇总提醒
-DAILY_NOTIFY_MODES = ["change", "always"]
+# 测试推送的场景：realtime=实时采集的变动样例 / fixed=固定采集的每日汇总样例。
+# 旧版的 digest 与 change 作为别名保留，避免外部脚本调用时失效。
+TEST_SCENES = {
+    "realtime": "realtime", "change": "realtime",
+    "fixed": "fixed", "digest": "fixed",
+}
 
 
 # ================================================================ 工具
@@ -167,30 +168,21 @@ def validate_settings(raw):
     except (TypeError, ValueError):
         warnings.append("随机抖动取值无效，已保留原值")
 
-    # ---- 采集模式 ----
-    mode = str(raw.get("schedule_mode", current.get("schedule_mode")) or "interval").strip()
-    if mode not in SCHEDULE_MODES:
-        warnings.append("未知的采集模式，已回退为实时采集")
-        mode = "interval"
-    out["schedule_mode"] = mode
+    # ---- 采集方式：实时 / 固定两个独立开关 ----
+    # 旧版的 schedule_mode / daily_times / daily_notify_mode 已废弃，
+    # 这里不再写回数据库，旧值原样留在库里不参与调度。
+    for key in ("realtime_enabled", "fixed_enabled"):
+        out[key] = as_bool(key)
 
-    raw_times = str(raw.get("daily_times", current.get("daily_times")) or "")
-    slots = monitor_mod.parse_daily_times(raw_times)
-    if not slots:
-        warnings.append("定时采集时间点为空或格式无效（应为 HH:MM），已保留原值")
-        out["daily_times"] = current.get("daily_times") or "06:00"
+    # 固定采集的每日通知小时：0~23 取整，非法值保留原值
+    raw_hour = raw.get("fixed_notify_hour", current.get("fixed_notify_hour"))
+    try:
+        hour = int(float(str(raw_hour).strip()))
+    except (TypeError, ValueError):
+        warnings.append("每日通知小时取值无效，已保留原值")
     else:
-        submitted = [x for x in re.split(r"[,;，；\s]+", raw_times.strip()) if x]
-        if len(submitted) > len(slots):
-            warnings.append("部分时间点格式无效已忽略，仅保留 %s" % ",".join(slots))
-        out["daily_times"] = ",".join(slots)
-
-    notify_mode = str(raw.get("daily_notify_mode",
-                              current.get("daily_notify_mode")) or "change").strip()
-    if notify_mode not in DAILY_NOTIFY_MODES:
-        warnings.append("未知的定时提醒方式，已回退为有变化时提醒")
-        notify_mode = "change"
-    out["daily_notify_mode"] = notify_mode
+        hour = max(0, min(23, hour))
+        out["fixed_notify_hour"] = str(hour)
 
     for key in ("webhook_enabled", "keepalive_enabled", "monitor_paused",
                 "notify_on_change", "notify_on_expired", "notify_on_recover",
@@ -347,7 +339,7 @@ def api_account_create():
         db.add_snapshot(account_id, cfpoint, coins_json)
     db.add_event(account_id, "info", "新增账号：%s" % name, "已添加账号 %s" % name)
 
-    # 新增后立刻进入采集节奏（定时模式则排到下一个时间点）
+    # 新增后立刻进入采集节奏（固定采集则排到下一个 0 点）
     monitor.reschedule()
     return jsonify({"ok": True, "id": account_id, "message": "账号已添加",
                     "account": serialize_account(db.get_account(account_id))})
@@ -460,6 +452,8 @@ def api_account_preview(account_id):
         "duration": round(time.time() - started, 2),
         "fetched_at": db.now_str(),
         "history": db.list_snapshots(account_id, limit=200),
+        # 每 24 小时的存档（固定采集每天 00:00 写一条），用于展示日变化
+        "daily": db.list_daily_points(account_id, limit=14),
     })
 
 
@@ -501,53 +495,34 @@ def api_settings_save():
     if not values:
         return err("没有可保存的配置项")
     db.save_settings(values)
-    # 采集模式 / 频率改了立刻生效：实时模式马上补一轮，定时模式重排到下一个时间点
+    # 采集开关 / 频率改了立刻生效：实时采集马上补一轮，固定采集与日报重排到下一个时间点
     monitor.reschedule()
     return jsonify({"ok": True, "message": "配置已保存" + ("（%s）" % "；".join(warnings) if warnings else ""),
                     "settings": db.get_settings(), "warnings": warnings})
 
 
-def _digest_test_results():
+def _daily_test_items():
     """
-    拼一份「定时采集汇总」的测试素材，供 /api/webhook/test 的 digest 场景使用。
+    拼一份「固定采集每日通知」的测试素材。
 
-    有启用账号时直接读库里的真实数据（本轮视为“持平”），让测试推送和用户
-    实际会收到的内容尽量一致；一个账号都没有时退回一组演示数据，
-    保证按钮在刚装好、还没添加账号时也能验证 Webhook 是否通。
-    返回结构与 monitor._poll_all 传给 _notify_digest 的 results 相同。
+    有启用账号时直接用库里的真实数据（当天存档 + 24 小时前存档，由
+    monitor.daily_items() 统一整理），内容和到点真正收到的那一条一致；
+    一个账号都没有时退回一组演示数据，保证按钮在刚装好、还没添加账号时
+    也能验证 Webhook 是否通。
     """
-    accounts = db.list_accounts(enabled_only=True)
-    if not accounts:
-        return [
-            {"account": {"name": "主号", "cfpoint": 3956},
-             "result": {"ok": True, "cfpoint": 4000, "status": "ok", "message": "查询成功"}},
-            {"account": {"name": "小号", "cfpoint": 1200},
-             "result": {"ok": True, "cfpoint": 1200, "status": "ok", "message": "查询成功"}},
-            {"account": {"name": "朋友号", "cfpoint": None},
-             "result": {"ok": False, "cfpoint": None, "status": "expired",
-                        "message": "登录态失效"}},
-        ]
-
-    results = []
-    for acc in accounts:
-        point = acc.get("cfpoint")
-        status = acc.get("status") or "unknown"
-        if status == "ok" and point is not None:
-            results.append({
-                "account": acc,
-                "result": {"ok": True, "cfpoint": point, "status": "ok", "message": "查询成功"},
-            })
-        else:
-            results.append({
-                "account": acc,
-                "result": {
-                    "ok": False,
-                    "cfpoint": point,
-                    "status": status,
-                    "message": acc.get("status_msg") or "尚未成功采集过",
-                },
-            })
-    return results
+    items = monitor.daily_items()
+    if items:
+        return items
+    return [
+        {"account": {"name": "主号", "role_name": "孤影"}, "ok": True,
+         "today": 4000, "base": 3956, "base_source": "24h",
+         "status": "ok", "message": "固定采集成功"},
+        {"account": {"name": "小号"}, "ok": True,
+         "today": 1200, "base": 1200, "base_source": "first",
+         "status": "ok", "message": "固定采集成功"},
+        {"account": {"name": "朋友号"}, "ok": False, "today": None, "base": None,
+         "base_source": "none", "status": "expired", "message": "登录态失效"},
+    ]
 
 
 @app.post("/api/webhook/test")
@@ -556,28 +531,31 @@ def api_webhook_test():
     发送一条**真实**的测试推送（不是本地渲染，会打到配置的 Webhook 地址）。
 
     body.scene 决定文案场景：
-        change（默认）模拟一次 CF 点变动，与 Webhook 页的「发送测试」一致；
-        digest         模拟定时采集汇总，对应「采集设置 → 测试Webhook」。
+        realtime（默认，兼容旧的 change）模拟一次 CF 点变动，
+                 对应「采集设置 → 实时采集 → 测试Webhook」；
+        fixed   （兼容旧的 digest）模拟固定采集的每日汇总，
+                 对应「采集设置 → 固定采集 → 测试Webhook」。
     body 里如果带了完整的配置项（Webhook 页未保存的表单值）会临时覆盖，
     但不会写库；只传 scene 时一律使用已保存的配置。
     """
     data = body_json()
-    scene = str(data.get("scene") or "change").strip()
+    scene = TEST_SCENES.get(str(data.get("scene") or "realtime").strip().lower(), "realtime")
     values, warnings = validate_settings(data) if data else (db.get_settings(), [])
     settings = db.get_settings()
     settings.update(values)
     if not settings.get("webhook_url"):
         return err("请先填写 Webhook 地址")
 
-    if scene == "digest":
-        digest = monitor_mod.build_digest(_digest_test_results())
+    if scene == "fixed":
+        digest = monitor_mod.build_daily_digest(_daily_test_items(),
+                                                hour=monitor_mod.fixed_notify_hour(settings))
         ctx = webhook.make_context("digest", digest["title"], digest["message"],
                                    account={"id": None, "name": "全部账号"},
                                    before=digest["before_total"], after=digest["total"],
                                    delta=digest["delta"])
-        if settings.get("webhook_enabled") != "1":
-            # 测试照样发，但提醒一下：总开关没开时正式推送仍会被跳过
-            warnings.append("Webhook 总开关未启用，正式推送仍会被跳过")
+        if settings.get("notify_on_digest") != "1":
+            # 测试照样发，但提醒一下：通知开关没开时正式通知仍会被跳过
+            warnings.append("固定采集通知开关未启用，正式通知仍会被跳过")
     else:
         demo = {"id": 0, "name": "测试账号", "role_name": "测试角色", "openid": "TEST0000"}
         ctx = webhook.make_context(

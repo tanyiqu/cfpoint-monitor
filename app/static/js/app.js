@@ -29,7 +29,7 @@
 
   const EVENT_META = {
     change: { icon: '⇅', label: 'CF点变动' },
-    digest: { icon: '⏱', label: '定时汇总' },
+    digest: { icon: '⏱', label: '固定汇总' },
     expired: { icon: '!', label: 'Cookie 失效' },
     recover: { icon: '✓', label: '恢复' },
     error: { icon: '!', label: '采集异常' },
@@ -120,22 +120,25 @@
     return (Math.round(sec / 360) / 10) + ' 小时';
   }
 
-  /* 把 daily_times（"06:00,18:00"）切成数组，兼容中文逗号与空格 */
-  function splitDailyTimes(text) {
-    return String(text || '')
-      .split(/[,;，；\s]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+  /* 把 0~23 的小时数格式化成 "08:00" */
+  function hourLabel(hour) {
+    const h = Math.max(0, Math.min(23, Number(hour) || 0));
+    return String(h).padStart(2, '0') + ':00';
   }
 
-  /* 采集模式的一句话说明，总览与设置页共用 */
+  /* 采集方式的一句话说明，总览与设置页共用 */
   function scheduleLabel(monitor) {
     const m = monitor || state.monitor || {};
-    if (m.schedule_mode === 'daily') {
-      const times = splitDailyTimes(m.daily_times).join(' / ') || '—';
-      return '每天 ' + times;
-    }
-    return '每 ' + intervalText(m.poll_interval) + '采集';
+    const parts = [];
+    if (m.realtime_enabled) parts.push('实时 · 每 ' + intervalText(m.poll_interval));
+    if (m.fixed_enabled) parts.push('固定 · 每天 ' + hourLabel(m.fixed_collect_hour || 0));
+    return parts.length ? parts.join('｜') : '未启用采集';
+  }
+
+  /* 倒计时文案：null=没有排期，<=0=马上就到 */
+  function remainText(sec) {
+    if (sec === null || sec === undefined) return '—';
+    return sec <= 0 ? '即将开始' : durText(sec);
   }
 
   /* ------------------------------------------------------------ 请求 */
@@ -282,8 +285,8 @@
   const VIEW_META = {
     dashboard: { title: '总览', desc: '实时监控账号 CF 点变化，变动时通过 Webhook 推送' },
     accounts: { title: '账号管理', desc: '添加账号、粘贴 Cookie、随时实时预览' },
-    webhook: { title: 'Webhook', desc: '配置推送目标与触发场景' },
-    settings: { title: '采集设置', desc: '选择实时 / 定时采集模式，配置频率与提醒方式' },
+    settings: { title: '采集设置', desc: '实时 / 固定两种采集方式、每日通知与异常提醒' },
+    webhook: { title: 'Webhook', desc: '配置推送目标、请求头与内容模板' },
     logs: { title: '事件日志', desc: '每一次变动与推送结果都有记录' }
   };
 
@@ -391,21 +394,23 @@
   function tickCountdown() {
     const m = state.monitor || {};
     if (!m.running || m.paused) {
-      $('#runNext').textContent = '—';
-      $('#runKeep').textContent = '—';
-      $('#sideNext').textContent = '—';
-      $('#sideKeep').textContent = '—';
+      ['#runNext', '#runNotify', '#runKeep', '#sideNext', '#sideKeep'].forEach((sel) => {
+        const el = $(sel);
+        if (el) el.textContent = '—';
+      });
       return;
     }
     const elapsed = (Date.now() - state.fetchedAt) / 1000;
-    const nextPoll = m.next_poll_in == null ? null : m.next_poll_in - elapsed;
-    const nextKeep = m.next_keep_in == null ? null : m.next_keep_in - elapsed;
-    const t1 = nextPoll == null ? '—' : (nextPoll <= 0 ? '即将开始' : durText(nextPoll));
-    const t2 = !m.keepalive_enabled ? '已关闭' : (nextKeep == null ? '—' : (nextKeep <= 0 ? '即将开始' : durText(nextKeep)));
+    const left = (v) => (v === null || v === undefined ? null : v - elapsed);
+
+    const t1 = remainText(left(m.next_collect_in));
+    const t2 = !m.fixed_notify_enabled ? '已关闭' : remainText(left(m.next_digest_in));
+    const t3 = !m.keepalive_enabled ? '已关闭' : remainText(left(m.next_keep_in));
     $('#runNext').textContent = t1;
-    $('#runKeep').textContent = t2;
+    $('#runNotify').textContent = t2;
+    $('#runKeep').textContent = t3;
     $('#sideNext').textContent = t1;
-    $('#sideKeep').textContent = t2;
+    $('#sideKeep').textContent = t3;
   }
 
   /* ------------------------------------------------------------ 账号表 */
@@ -459,7 +464,7 @@
       }
     });
     syncIntervalChips();
-    syncScheduleChips();
+    syncScheduleSwitches();
     renderWebhookVisibility();
   }
 
@@ -479,40 +484,38 @@
     $$('#intervalChips .chip').forEach((c) => c.classList.toggle('active', Number(c.dataset.interval) === cur));
   }
 
-  /* ------------------------------------------------------------ 采集模式
-     模式与提醒方式都用 chip 交互，真正提交的值放在隐藏域里，
-     这样 collectSettings / fillSettingsForm 的通用逻辑完全不用改。 */
-  const MODE_HINT = {
-    interval: '按固定间隔轮询全部账号，只在 CF 点发生变化时推送，适合盯实时变动',
-    daily: '每天在设定的时间点各采集一轮，适合只关心日变化、想减少请求量的场景'
-  };
+  /* ------------------------------------------------------------ 采集方式
+     实时采集与固定采集是两条独立的时间线，可同时开启：
+     前者负责「有变化立刻推送」，后者负责「每天 0 点记档 + 每日通知」。
+     关掉的那一块只做视觉弱化，参数仍可编辑，方便先配好再启用。 */
 
-  const DAILY_NOTIFY_HINT = {
-    change: '只有 CF 点发生变化时才逐账号推送，没变化就不打扰',
-    always: '每轮采集结束后发一条汇总，包含全部账号的当前 CF 点、各自变动与合计变化，可在 Webhook 页单独开关'
-  };
+  /* 改动这些开关时同步界面状态（弱化 / 摘要 / 提示文案） */
+  const SCHEDULE_KEYS = ['realtime_enabled', 'fixed_enabled', 'notify_on_digest', 'fixed_notify_hour'];
 
-  function syncScheduleChips() {
-    const mode = $('#scheduleMode').value === 'daily' ? 'daily' : 'interval';
-    $$('#modeChips .chip').forEach((c) => c.classList.toggle('active', c.dataset.mode === mode));
-    $('#modeIntervalBox').classList.toggle('hidden', mode !== 'interval');
-    $('#modeDailyBox').classList.toggle('hidden', mode !== 'daily');
-    $('#modeHint').textContent = MODE_HINT[mode];
+  function syncScheduleSwitches() {
+    const realtime = $('#realtimeSwitch').checked;
+    const fixed = $('#fixedSwitch').checked;
+    const notify = $('#fixedNotifySwitch').checked;
 
-    const notifyMode = $('#dailyNotifyMode').value === 'always' ? 'always' : 'change';
-    $$('#dailyNotifyChips .chip').forEach((c) => c.classList.toggle('active', c.dataset.notify === notifyMode));
-    $('#dailyNotifyHint').textContent = DAILY_NOTIFY_HINT[notifyMode];
+    $('#realtimeBox').classList.toggle('off', !realtime);
+    $('#fixedBox').classList.toggle('off', !fixed);
 
-    // 面板右上角的一句话预览，用表单里的实时值，保存前也能看到效果
-    $('#modeSummary').textContent = mode === 'daily'
-      ? '每天 ' + (splitDailyTimes($('#dailyTimesInput').value).join(' / ') || '—')
-      : '每 ' + intervalText($('#intervalInput').value) + '采集';
-    syncDailyChips();
-  }
+    // 通知开关和发送时间只在固定采集启用时才有意义
+    $('#fixedNotifySwitch').disabled = !fixed;
+    $('#fixedNotifyHour').disabled = !fixed || !notify;
 
-  function syncDailyChips() {
-    const list = splitDailyTimes($('#dailyTimesInput').value);
-    $$('#dailyChips .chip').forEach((c) => c.classList.toggle('active', list.indexOf(c.dataset.time) >= 0));
+    const hour = hourLabel($('#fixedNotifyHour').value);
+    const parts = [];
+    if (realtime) parts.push('实时 · 每 ' + intervalText($('#intervalInput').value));
+    if (fixed) parts.push('固定 · 每天 00:00 采集' + (notify ? ' · ' + hour + ' 通知' : ' · 不通知'));
+    $('#modeSummary').textContent = parts.length ? parts.join('｜') : '两种采集都没启用';
+
+    // 把「统计区间」讲清楚：到点先采集一轮，再和 24 小时前的采集值对比
+    $('#fixedNotifyHint').textContent = notify
+      ? '每天 ' + hour + ' 发送一条汇总，统计「昨天 ' + hour + ' → 今天 ' + hour + '」的 CF 点变化。'
+        + '发送前会先采集一轮，所以「今天」是刚查到的真实值；基线取 24 小时前最近的一次采集，'
+        + '没有就用账号录入时的 CF 点。'
+      : '通知已关闭，固定采集仍会照常执行并记录每天的 CF 点。';
   }
 
   function renderWebhookVisibility() {
@@ -773,7 +776,32 @@
         '<dt>Cookie 已用</dt><dd>' + esc(cookieAge(acc)) + '</dd>' +
       '</dl>' +
       '<div class="chart-box"><div class="cap"><span>CF 点历史走势</span><span>' +
-      (data.history ? data.history.length : 0) + ' 个采样点</span></div>' + lineChart(data.history) + '</div>';
+      (data.history ? data.history.length : 0) + ' 个采样点</span></div>' + lineChart(data.history) + '</div>' +
+      dailyArchive(data.daily);
+  }
+
+  /* 「每 24 小时」的存档（固定采集每天 00:00 写一条），带相邻两次的差值 */
+  function dailyArchive(rows) {
+    if (!rows || !rows.length) {
+      return '<div class="chart-box"><div class="cap"><span>每 24 小时记录</span>' +
+        '<span>固定采集开启后每天 00:00 生成</span></div>' +
+        '<div class="empty" style="padding:18px 0">还没有 24 小时记录</div></div>';
+    }
+    const list = rows.slice(0, 7).map((row, i) => {
+      const next = rows[i + 1];
+      let delta = '';
+      if (next && next.cfpoint != null && row.cfpoint != null) {
+        const diff = row.cfpoint - next.cfpoint;
+        if (diff) {
+          delta = '<span class="d-delta ' + (diff > 0 ? 'up' : 'down') + '">' +
+            (diff > 0 ? '+' : '') + fmtNum(diff) + '</span>';
+        }
+      }
+      return '<div class="d-item"><span class="d-day">' + esc(String(row.day).slice(5)) + '</span>' +
+        '<b>' + fmtNum(row.cfpoint) + '</b>' + delta + '</div>';
+    }).join('');
+    return '<div class="chart-box"><div class="cap"><span>每 24 小时记录</span>' +
+      '<span>固定采集每天 00:00 采集</span></div><div class="daily-list">' + list + '</div></div>';
   }
 
   /* ------------------------------------------------------------ 日志 */
@@ -819,6 +847,33 @@
         '<div class="m">' + esc((e.message || '').split('\n').slice(0, 2).join(' · ')) + '</div></div>' +
         '<div class="when">' + esc(shortTime(e.created_at)) + '</div></div>';
     }).join('');
+  }
+
+  /* ------------------------------------------------------------ 测试推送 */
+  /**
+   * 给某个「测试Webhook」按钮绑定行为。
+   * scene = realtime（实时采集的变动样例）/ fixed（固定采集的每日通知）。
+   * 结果就地显示在按钮旁边，同时弹一条 toast，方便连续试几种群机器人。
+   */
+  function bindWebhookTest(btnSel, resSel, scene, label) {
+    const btn = $(btnSel);
+    if (!btn) return;
+    btn.onclick = async () => {
+      const res = $(resSel);
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spin"></span>发送中…';
+      res.textContent = '';
+      res.style.color = '';
+      const d = await api('/api/webhook/test', { method: 'POST', body: { scene: scene } });
+      btn.disabled = false;
+      btn.innerHTML = '<svg><use href="#i-send"/></svg>' + label;
+      const warn = d.warnings && d.warnings.length ? '（' + d.warnings.join('；') + '）' : '';
+      res.textContent = d.ok
+        ? '✓ 已发送' + (d.detail ? ' · ' + d.detail : '') + warn
+        : '✗ ' + (d.message || '发送失败') + (d.detail ? ' · ' + d.detail : '');
+      res.style.color = d.ok ? '#12a150' : '#e5484d';
+      toast(d.ok ? '测试 Webhook 已发送' : (d.message || '推送失败'), d.ok ? 'ok' : 'bad', 5000);
+    };
   }
 
   /* ------------------------------------------------------------ 事件绑定 */
@@ -927,7 +982,7 @@
           $('#jitterVal').textContent = el.value + '%';
         }
         if (el.dataset.setting === 'poll_interval') syncIntervalChips();
-        if (el.dataset.setting === 'daily_times') syncScheduleChips();
+        if (SCHEDULE_KEYS.indexOf(el.dataset.setting) >= 0) syncScheduleSwitches();
         if (el.closest('#view-settings')) state.settingsDirty = true;
         if (el.closest('#view-webhook')) state.webhookDirty = true;
       });
@@ -936,6 +991,7 @@
         if (el.closest('#view-webhook')) state.webhookDirty = true;
         if (el.dataset.setting === 'webhook_type') renderWebhookVisibility();
         if (el.dataset.setting === 'webhook_body_tpl') renderSample();
+        if (SCHEDULE_KEYS.indexOf(el.dataset.setting) >= 0) syncScheduleSwitches();
       });
     });
 
@@ -944,42 +1000,6 @@
         $('#intervalInput').value = chip.dataset.interval;
         syncIntervalChips();
         state.settingsDirty = true;
-      };
-    });
-
-    // 采集模式切换：只改隐藏域，真正的排期由保存后服务端 reschedule 决定
-    $$('#modeChips .chip').forEach((chip) => {
-      chip.onclick = () => {
-        $('#scheduleMode').value = chip.dataset.mode;
-        state.settingsDirty = true;
-        syncScheduleChips();
-      };
-    });
-
-    // 定时时间点快捷 chip：点一下加入，再点一下移除（至少保留一个）
-    $$('#dailyChips .chip').forEach((chip) => {
-      chip.onclick = () => {
-        const slot = chip.dataset.time;
-        const list = splitDailyTimes($('#dailyTimesInput').value);
-        const idx = list.indexOf(slot);
-        if (idx >= 0) {
-          if (list.length === 1) return toast('至少保留一个时间点', 'bad');
-          list.splice(idx, 1);
-        } else {
-          list.push(slot);
-        }
-        list.sort();
-        $('#dailyTimesInput').value = list.join(',');
-        state.settingsDirty = true;
-        syncScheduleChips();
-      };
-    });
-
-    $$('#dailyNotifyChips .chip').forEach((chip) => {
-      chip.onclick = () => {
-        $('#dailyNotifyMode').value = chip.dataset.notify;
-        state.settingsDirty = true;
-        syncScheduleChips();
       };
     });
 
@@ -1019,26 +1039,12 @@
       toast(d.ok ? '测试推送已发送' : (d.message || '推送失败'), d.ok ? 'ok' : 'bad', 5000);
     };
 
-    /* 采集设置 → 定时采集的「测试Webhook」：
-       用已保存的配置真实发一条汇总推送（scene=digest），
-       正文与「每次采集后都提醒」到点收到的一致，方便先确认地址、加签和排版。 */
-    $('#btnDigestTest').onclick = async () => {
-      const btn = $('#btnDigestTest');
-      const res = $('#digestTestResult');
-      btn.disabled = true;
-      btn.innerHTML = '<span class="spin"></span>发送中…';
-      res.textContent = '';
-      res.style.color = '';
-      const d = await api('/api/webhook/test', { method: 'POST', body: { scene: 'digest' } });
-      btn.disabled = false;
-      btn.innerHTML = '<svg><use href="#i-send"/></svg>测试Webhook';
-      const warn = d.warnings && d.warnings.length ? '（' + d.warnings.join('；') + '）' : '';
-      res.textContent = d.ok
-        ? '✓ 已发送' + (d.detail ? ' · ' + d.detail : '') + warn
-        : '✗ ' + (d.message || '发送失败') + (d.detail ? ' · ' + d.detail : '');
-      res.style.color = d.ok ? '#12a150' : '#e5484d';
-      toast(d.ok ? '测试 Webhook 已发送' : (d.message || '推送失败'), d.ok ? 'ok' : 'bad', 5000);
-    };
+    /* 采集设置里的两个「测试Webhook」：
+       实时采集 → scene=realtime，发一条 CF 点变动样例；
+       固定采集 → scene=fixed，发一条每日通知（正文与到点收到的一致）。
+       两者都用**已保存**的 Webhook 配置真实发送，不采集接口、不改动账号数据。 */
+    bindWebhookTest('#btnRealtimeTest', '#realtimeTestResult', 'realtime', '测试Webhook');
+    bindWebhookTest('#btnFixedTest', '#fixedTestResult', 'fixed', '测试Webhook');
 
     $('#logFilter').onchange = loadLogs;
     $('#btnLogRefresh').onclick = loadLogs;

@@ -36,8 +36,8 @@
     <nav class="nav">
       <button class="nav-item active" data-view="dashboard"><svg><use href="#i-dash"/></svg>总览</button>
       <button class="nav-item" data-view="accounts"><svg><use href="#i-user"/></svg>账号管理<span class="dot hidden" id="navBadge"></span></button>
-      <button class="nav-item" data-view="webhook"><svg><use href="#i-hook"/></svg>Webhook</button>
       <button class="nav-item" data-view="settings"><svg><use href="#i-gear"/></svg>采集设置</button>
+      <button class="nav-item" data-view="webhook"><svg><use href="#i-hook"/></svg>Webhook</button>
       <button class="nav-item" data-view="logs"><svg><use href="#i-log"/></svg>事件日志</button>
     </nav>
 
@@ -92,6 +92,7 @@
           <div class="lead"><span class="live-dot" id="runDot"></span><span id="runText">后台调度中</span></div>
           <div class="item">采集计划 <b id="runInterval">—</b></div>
           <div class="item">下次采集 <b id="runNext">—</b></div>
+          <div class="item">下次通知 <b id="runNotify">—</b></div>
           <div class="item">下次保活 <b id="runKeep">—</b></div>
           <div class="item" id="runActivity"></div>
           <div class="spacer"></div>
@@ -198,28 +199,14 @@
 
             <div class="divider" style="margin:18px 0"></div>
 
+            <!-- 推送场景开关已按触发来源拆到「采集设置」页，这里只做引导 -->
             <div class="section-title">推送场景</div>
-            <div class="form-grid">
-              <div class="field">
-                <label class="switch"><input type="checkbox" data-setting="notify_on_change"><span class="track"></span><span class="txt">CF 点发生变化</span></label>
-                <div class="hint">核心功能，检测到余额变动即推送</div>
-              </div>
-              <div class="field">
-                <label class="switch"><input type="checkbox" data-setting="notify_on_expired"><span class="track"></span><span class="txt">Cookie 失效</span></label>
-                <div class="hint">登录态过期时提醒更换 Cookie</div>
-              </div>
-              <div class="field">
-                <label class="switch"><input type="checkbox" data-setting="notify_on_recover"><span class="track"></span><span class="txt">从异常中恢复</span></label>
-                <div class="hint">账号重新查询成功时通知</div>
-              </div>
-              <div class="field">
-                <label class="switch"><input type="checkbox" data-setting="notify_on_error"><span class="track"></span><span class="txt">连续采集失败</span></label>
-                <div class="hint">连续失败 <input type="number" data-setting="error_notify_after" style="width:64px;display:inline-block;padding:2px 7px;height:26px" min="1" max="50"> 次后推送</div>
-              </div>
-              <div class="field">
-                <label class="switch"><input type="checkbox" data-setting="notify_on_digest"><span class="track"></span><span class="txt">定时采集汇总</span></label>
-                <div class="hint">定时采集选「每次采集后都提醒」时，每轮发一条全部账号的当前数据与合计变化</div>
-              </div>
+            <div class="alert info" style="margin:0 0 12px">
+              场景开关已移到「采集设置」：<b>实时采集</b>里管理「CF 点变化」，
+              <b>固定采集</b>里管理「每日汇总」，<b>异常通知</b>里管理 Cookie 失效、恢复与连续失败。
+            </div>
+            <div class="inline-actions">
+              <button class="btn btn-sm btn-ghost" data-goto="settings">去采集设置</button>
             </div>
           </div>
           <div class="form-actions">
@@ -242,89 +229,146 @@
       <section class="view hidden" id="view-settings">
         <div class="panel">
           <div class="panel-head">
-            <h2>采集模式</h2>
+            <h2>采集方式</h2>
             <span class="sub" id="modeSummary">—</span>
           </div>
           <div class="panel-body">
 
-            <div class="field full">
-              <label>调度方式</label>
-              <div class="chips" id="modeChips">
-                <button class="chip" data-mode="interval">实时采集</button>
-                <button class="chip" data-mode="daily">定时采集</button>
+            <!-- ---------- 实时采集 ---------- -->
+            <div class="sub-block" id="realtimeBox">
+              <div class="sub-head">
+                <div>
+                  <div class="sub-title">实时采集</div>
+                  <div class="sub-note">按固定间隔轮询全部账号，CF 点一有变化就推送</div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" data-setting="realtime_enabled" id="realtimeSwitch">
+                  <span class="track"></span><span class="txt">启用</span>
+                </label>
               </div>
-              <!-- 真正的取值存在隐藏域里，chip 只负责交互 -->
-              <input type="hidden" data-setting="schedule_mode" id="scheduleMode">
-              <div class="hint" id="modeHint"></div>
+              <div class="sub-body">
+                <div class="form-grid">
+                  <div class="field full">
+                    <label>轮询间隔</label>
+                    <div class="chips" id="intervalChips">
+                      <button class="chip" data-interval="30">30 秒</button>
+                      <button class="chip" data-interval="60">1 分钟</button>
+                      <button class="chip" data-interval="300">5 分钟</button>
+                      <button class="chip" data-interval="600">10 分钟</button>
+                      <button class="chip" data-interval="1800">30 分钟</button>
+                      <button class="chip" data-interval="3600">1 小时</button>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:9px;margin-top:6px">
+                      <input type="number" data-setting="poll_interval" id="intervalInput" min="20" max="86400" style="width:130px">
+                      <span class="small muted">秒（最小 20 秒，建议不低于 60 秒）</span>
+                    </div>
+                    <div class="hint">所有启用账号会按此间隔依次采集，账号之间还有 1~3 秒随机间隔，实际一轮耗时 = 间隔 × 账号数。</div>
+                  </div>
+
+                  <div class="field full">
+                    <label class="switch">
+                      <input type="checkbox" data-setting="notify_on_change" id="notifyChangeSwitch">
+                      <span class="track"></span><span class="txt">CF 点变化时推送</span>
+                    </label>
+                    <div class="hint">只在余额变动时推送，内容包含账号、角色、变化前后与变动量；关掉后仍会照常采集与记录，只是不推送。</div>
+                    <!-- 用当前已保存的 Webhook 配置发一条变动样例，验证地址、加签与格式是否正常 -->
+                    <div class="inline-actions">
+                      <button class="btn btn-sm" id="btnRealtimeTest"><svg><use href="#i-send"/></svg>测试Webhook</button>
+                      <span class="small muted" id="realtimeTestResult"></span>
+                    </div>
+                    <div class="hint">测试只发消息：不采集接口、不写快照、不改配置。提示「请先填写 Webhook 地址」时，先去 Webhook 页填写并保存。</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- ---------- 固定采集 ---------- -->
+            <div class="sub-block" id="fixedBox">
+              <div class="sub-head">
+                <div>
+                  <div class="sub-title">固定采集</div>
+                  <div class="sub-note">每天 00:00 采集一次，记录每个账号每 24 小时的 CF 点</div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" data-setting="fixed_enabled" id="fixedSwitch">
+                  <span class="track"></span><span class="txt">启用</span>
+                </label>
+              </div>
+              <div class="sub-body">
+                <div class="form-grid">
+                  <div class="field full">
+                    <label>采集节奏</label>
+                    <div class="hint" style="line-height:1.85">
+                      · 每天 <b>00:00</b> 整采集全部启用账号一次，把当天的 CF 点写进数据库（每账号每天一条，正好相隔 24 小时）；<br>
+                      · 这一轮不逐账号推送变动，变化统一体现在下面的每日通知里；<br>
+                      · 想立刻补一次记录，可在「账号管理」里对单个账号点「立即采集」。
+                    </div>
+                  </div>
+
+                  <div class="field full">
+                    <label class="switch">
+                      <input type="checkbox" data-setting="notify_on_digest" id="fixedNotifySwitch">
+                      <span class="track"></span><span class="txt">每天发送 Webhook 通知</span>
+                    </label>
+                    <div style="display:flex;align-items:center;gap:9px;margin-top:4px">
+                      <span class="small muted">发送时间</span>
+                      <select data-setting="fixed_notify_hour" id="fixedNotifyHour" style="width:118px">
+                        <option value="0">00:00</option>
+                        <option value="1">01:00</option>
+                        <option value="2">02:00</option>
+                        <option value="3">03:00</option>
+                        <option value="4">04:00</option>
+                        <option value="5">05:00</option>
+                        <option value="6">06:00</option>
+                        <option value="7">07:00</option>
+                        <option value="8">08:00</option>
+                        <option value="9">09:00</option>
+                        <option value="10">10:00</option>
+                        <option value="11">11:00</option>
+                        <option value="12">12:00</option>
+                        <option value="13">13:00</option>
+                        <option value="14">14:00</option>
+                        <option value="15">15:00</option>
+                        <option value="16">16:00</option>
+                        <option value="17">17:00</option>
+                        <option value="18">18:00</option>
+                        <option value="19">19:00</option>
+                        <option value="20">20:00</option>
+                        <option value="21">21:00</option>
+                        <option value="22">22:00</option>
+                        <option value="23">23:00</option>
+                      </select>
+                      <span class="small muted">默认 08:00</span>
+                    </div>
+                    <div class="hint" id="fixedNotifyHint"></div>
+
+                    <!-- 与到点收到的那条完全一致：同样走 monitor.build_daily_digest() -->
+                    <div class="inline-actions">
+                      <button class="btn btn-sm" id="btnFixedTest"><svg><use href="#i-send"/></svg>测试Webhook</button>
+                      <span class="small muted" id="fixedTestResult"></span>
+                    </div>
+                    <div class="hint">测试用<b>已保存</b>的 Webhook 配置真实发送一条每日通知（数据取自当前账号），不采集接口、不改动任何账号数据。</div>
+                  </div>
+                </div>
+              </div>
             </div>
 
             <div class="divider" style="margin:18px 0"></div>
 
-            <!-- ---------- 实时采集 ---------- -->
-            <div id="modeIntervalBox">
-              <div class="section-title">实时采集参数</div>
-              <div class="form-grid">
-                <div class="field full">
-                  <label>轮询间隔</label>
-                  <div class="chips" id="intervalChips">
-                    <button class="chip" data-interval="30">30 秒</button>
-                    <button class="chip" data-interval="60">1 分钟</button>
-                    <button class="chip" data-interval="300">5 分钟</button>
-                    <button class="chip" data-interval="600">10 分钟</button>
-                    <button class="chip" data-interval="1800">30 分钟</button>
-                    <button class="chip" data-interval="3600">1 小时</button>
-                  </div>
-                  <div style="display:flex;align-items:center;gap:9px;margin-top:6px">
-                    <input type="number" data-setting="poll_interval" id="intervalInput" min="20" max="86400" style="width:130px">
-                    <span class="small muted">秒（最小 20 秒，建议不低于 60 秒）</span>
-                  </div>
-                  <div class="hint">所有启用账号会按此间隔依次采集，账号之间还有 1~3 秒随机间隔，实际一轮耗时 = 间隔 × 账号数。<br>
-                    实时采集只在 CF 点发生变化时推送，内容为当前余额与变动量。</div>
-                </div>
+            <!-- ---------- 异常通知（与采集方式无关，实时 / 固定都会触发）---------- -->
+            <div class="section-title">异常通知</div>
+            <div class="form-grid">
+              <div class="field">
+                <label class="switch"><input type="checkbox" data-setting="notify_on_expired"><span class="track"></span><span class="txt">Cookie 失效</span></label>
+                <div class="hint">登录态过期时提醒更换 Cookie</div>
               </div>
-            </div>
-
-            <!-- ---------- 定时采集 ---------- -->
-            <div id="modeDailyBox" class="hidden">
-              <div class="section-title">定时采集参数</div>
-              <div class="form-grid">
-                <div class="field full">
-                  <label>每天采集的时间点</label>
-                  <div style="display:flex;align-items:center;gap:9px">
-                    <input type="text" data-setting="daily_times" id="dailyTimesInput"
-                           placeholder="06:00,18:00" style="max-width:260px">
-                    <span class="small muted">24 小时制，多个时间点用英文逗号分隔</span>
-                  </div>
-                  <div class="chips" id="dailyChips" style="margin-top:6px">
-                    <button class="chip" data-time="06:00">06:00</button>
-                    <button class="chip" data-time="09:00">09:00</button>
-                    <button class="chip" data-time="12:00">12:00</button>
-                    <button class="chip" data-time="18:00">18:00</button>
-                    <button class="chip" data-time="21:00">21:00</button>
-                  </div>
-                  <div class="hint">点击上面的快捷时间可以快速增减。到点后依次采集全部启用账号，账号之间仍有 1~3 秒随机间隔。<br>
-                    时间点会附加 0~30 秒随机偏移，避免每天分秒不差地请求接口。</div>
-                </div>
-
-                <div class="field full">
-                  <label>提醒方式</label>
-                  <div class="chips" id="dailyNotifyChips">
-                    <button class="chip" data-notify="change">仅在有变化时提醒</button>
-                    <button class="chip" data-notify="always">每次采集后都提醒</button>
-                  </div>
-                  <input type="hidden" data-setting="daily_notify_mode" id="dailyNotifyMode">
-                  <div class="hint" id="dailyNotifyHint"></div>
-
-                  <!-- 用当前已保存的 Webhook 配置发一条真实推送，正文与「每次采集后都提醒」
-                       的汇总完全一致，用来验证群机器人 / 自建服务的地址、加签与格式是否正常 -->
-                  <div class="inline-actions">
-                    <button class="btn btn-sm" id="btnDigestTest"><svg><use href="#i-send"/></svg>测试Webhook</button>
-                    <button class="btn btn-sm btn-ghost" data-goto="webhook">去配置 Webhook</button>
-                    <span class="small muted" id="digestTestResult"></span>
-                  </div>
-                  <div class="hint">测试会用<b>已保存</b>的 Webhook 配置真实发送一条汇总推送，
-                    不采集接口、不改动任何账号数据。若提示未配置地址，先去 Webhook 页填写并保存。</div>
-                </div>
+              <div class="field">
+                <label class="switch"><input type="checkbox" data-setting="notify_on_recover"><span class="track"></span><span class="txt">从异常中恢复</span></label>
+                <div class="hint">账号重新查询成功时通知</div>
+              </div>
+              <div class="field">
+                <label class="switch"><input type="checkbox" data-setting="notify_on_error"><span class="track"></span><span class="txt">连续采集失败</span></label>
+                <div class="hint">连续失败 <input type="number" data-setting="error_notify_after" style="width:64px;display:inline-block;padding:2px 7px;height:26px" min="1" max="50"> 次后推送</div>
               </div>
             </div>
 
@@ -346,6 +390,7 @@
               <div class="field">
                 <label>历史数据保留（天）</label>
                 <input type="number" data-setting="history_keep_days" min="1" max="3650">
+                <div class="hint">同时作用于采集快照与每 24 小时的存档</div>
               </div>
 
               <div class="field">
@@ -418,7 +463,7 @@
               <select id="logFilter" style="width:130px;height:30px;padding:0 28px 0 9px;font-size:12.5px">
                 <option value="">全部类型</option>
                 <option value="change">CF点变动</option>
-                <option value="digest">定时汇总</option>
+                <option value="digest">固定汇总</option>
                 <option value="expired">Cookie 失效</option>
                 <option value="recover">恢复</option>
                 <option value="error">采集异常</option>
