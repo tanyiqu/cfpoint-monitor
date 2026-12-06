@@ -389,11 +389,29 @@ select { appearance: none; background-image: url("data:image/svg+xml;charset=utf
 .sub-block { border: 1px solid var(--line); border-radius: 12px; margin-bottom: 14px; background: #fff; overflow: hidden; }
 .sub-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 13px 16px; }
 .sub-head .sub-title { font-size: 13.5px; font-weight: 650; color: var(--text); }
-.sub-head .sub-note { font-size: 11.5px; color: var(--text-3); margin-top: 3px; line-height: 1.5; }
+.sub-head .sub-note { font-size: 11.5px; color: var(--text-3); line-height: 1.5; }
 .sub-body { border-top: 1px solid var(--line); padding: 16px; }
 .sub-block.off { background: #fafbfc; }
 .sub-block.off .sub-head .sub-title { color: var(--text-3); }
 .sub-block.off .sub-body { opacity: .55; }
+
+/* 采集方式选项卡：实时采集 / 固定采集各占一页，公共参数留在选项卡下方 */
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: 0 0 16px; }
+.tab {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 9px 15px 10px; margin-bottom: -1px;
+  border: 0; border-bottom: 2px solid transparent; border-radius: 9px 9px 0 0;
+  background: none; color: var(--text-3);
+  font-family: inherit; font-size: 13.5px; font-weight: 600;
+  cursor: pointer; white-space: nowrap;
+  transition: color .14s, background .14s, border-color .14s;
+}
+.tab:hover { color: var(--text); background: #f7f8fa; }
+.tab.active { color: var(--brand-dark); border-bottom-color: var(--brand); background: var(--brand-soft); }
+/* 选项卡右侧小圆点：灰=未启用，绿=已启用，瞟一眼就知道两个开关的状态 */
+.tab-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--line-strong); transition: background .14s; }
+.tab-dot.on { background: var(--ok); }
+.tab-pane { margin-bottom: 0; }
 
 /* 预览抽屉里的「每 24 小时记录」 */
 .daily-list { display: flex; flex-wrap: wrap; gap: 8px; }

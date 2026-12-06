@@ -487,10 +487,37 @@
   /* ------------------------------------------------------------ 采集方式
      实时采集与固定采集是两条独立的时间线，可同时开启：
      前者负责「有变化立刻推送」，后者负责「每天 0 点记档 + 每日通知」。
+     两者独有的参数放在「采集设置」页的两个选项卡里，异常通知 / 公共参数等
+     共同配置留在选项卡下方，因此切换选项卡不会影响保存范围。
      关掉的那一块只做视觉弱化，参数仍可编辑，方便先配好再启用。 */
 
   /* 改动这些开关时同步界面状态（弱化 / 摘要 / 提示文案） */
   const SCHEDULE_KEYS = ['realtime_enabled', 'fixed_enabled', 'notify_on_digest', 'fixed_notify_hour'];
+
+  /* 选项卡标识与上次选中的页，用 localStorage 记住，刷新后还停在原来那一页 */
+  const MODE_TABS = ['realtime', 'fixed'];
+  const MODE_TAB_KEY = 'cfmon:modeTab';
+
+  /* 切换到指定的采集方式选项卡（两个面板始终在 DOM 里，只是显示 / 隐藏） */
+  function switchModeTab(name) {
+    if (MODE_TABS.indexOf(name) < 0) name = 'realtime';
+    $$('#modeTabs .tab').forEach((btn) => {
+      const on = btn.dataset.tab === name;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    $$('#view-settings .tab-pane').forEach((pane) => {
+      pane.classList.toggle('hidden', pane.dataset.pane !== name);
+    });
+    try { localStorage.setItem(MODE_TAB_KEY, name); } catch (e) { /* 隐私模式下忽略 */ }
+  }
+
+  /* 启动时读取上次的选项卡，非法值回落到实时采集 */
+  function restoreModeTab() {
+    let saved = '';
+    try { saved = localStorage.getItem(MODE_TAB_KEY) || ''; } catch (e) { saved = ''; }
+    switchModeTab(MODE_TABS.indexOf(saved) >= 0 ? saved : 'realtime');
+  }
 
   function syncScheduleSwitches() {
     const realtime = $('#realtimeSwitch').checked;
@@ -499,6 +526,9 @@
 
     $('#realtimeBox').classList.toggle('off', !realtime);
     $('#fixedBox').classList.toggle('off', !fixed);
+    // 选项卡上的圆点跟着开关走，不用切页就能看出哪条时间线在跑
+    $('#realtimeTabDot').classList.toggle('on', realtime);
+    $('#fixedTabDot').classList.toggle('on', fixed);
 
     // 通知开关和发送时间只在固定采集启用时才有意义
     $('#fixedNotifySwitch').disabled = !fixed;
@@ -882,6 +912,11 @@
       btn.onclick = () => switchView(btn.dataset.view);
     });
 
+    // 采集设置：实时采集 / 固定采集两个选项卡
+    $$('#modeTabs .tab').forEach((btn) => {
+      btn.onclick = () => switchModeTab(btn.dataset.tab);
+    });
+
     document.addEventListener('click', (e) => {
       const goto = e.target.closest('[data-goto]');
       if (goto) switchView(goto.dataset.goto);
@@ -1075,6 +1110,7 @@
   /* ------------------------------------------------------------ 启动 */
   async function boot() {
     bind();
+    restoreModeTab();
     await loadState(false);
     applyHash();
     window.addEventListener('hashchange', applyHash);

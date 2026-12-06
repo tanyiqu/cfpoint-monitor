@@ -221,20 +221,66 @@ def build_daily_digest(items, hour=None, now=None):
     else:
         total_note = _delta_note(before_total, total)
 
+    # message = (
+    #     "【CF监控】合计 %s%s\n"
+    #     "%s\n"
+    #     "——\n"
+    #     "统计区间：%s\n"
+    #     "成功 %d/%d\n"
+    #     "时间：%s"
+    # ) % (_fmt(total), total_note, "\n".join(lines), span,
+    #      ok_count, len(items), db.now_str())
+
     message = (
-        "【CF监控】固定采集 · 合计 %s%s\n"
+        "【CF监控】合计 %s%s\n"
         "%s\n"
-        "——\n"
-        "统计区间：%s\n"
+        "——\n" 
         "成功 %d/%d\n"
+        "统计区间：%s\n"
         "时间：%s"
-    ) % (_fmt(total), total_note, "\n".join(lines), span,
-         ok_count, len(items), db.now_str())
+    ) % (_fmt(total), total_note, "\n".join(lines),
+         ok_count, len(items), span, db.now_str())
 
     title = "固定采集：%d 个账号 · 合计 %s" % (len(items), _fmt(total))
     return {"title": title, "message": message, "total": total,
             "before_total": before_total, "delta": delta,
             "ok_count": ok_count, "span": span}
+
+
+def build_change_message(account, before, after, when=None):
+    """
+    拼一条「CF 点变动」通知：标题 + 正文 + 变动量。
+
+    正式推送（Monitor._notify_change）与「采集设置 → 实时采集 → 测试Webhook」
+    共用这一段文案，改格式只需要改这里。调用方只负责提供一组数据：
+    正式推送给的是刚采集到的前后值，测试按钮给的是当前账号的真实记录，
+    因此测试看到的正文和到点收到的那一条完全同构。
+
+    before / after 为 None 时不硬凑变动量；两者相等（例如账号还没变动过）
+    正文写「持平」，不编一个假的 +44。
+    """
+    name = account.get("name") or "未命名账号"
+    role = account.get("role_name") or "-"
+    delta = None
+    if before is not None and after is not None:
+        delta = after - before
+    if delta is None:
+        sign = ""
+    elif delta == 0:
+        sign = "持平"
+    else:
+        sign = "+%d" % delta if delta > 0 else str(delta)
+
+    message = ("【CF点变动】%s\n角色：%s\n%s → %s（%s）\n时间：%s"
+               % (name, role, _fmt(before), _fmt(after), sign or "-",
+                  when or db.now_str()))
+    return {
+        "title": "CF点变动：%s %s → %s" % (name, _fmt(before), _fmt(after)),
+        "message": message,
+        "delta": delta,
+        # extra 是给通用 JSON / 模板用的「+44」这类短标签，持平时留空
+        "extra": "" if delta in (None, 0) else sign,
+    }
 
 
 class Monitor:
@@ -708,13 +754,11 @@ class Monitor:
 
     # ------------------------------------------------------------ 通知
     def _notify_change(self, account, before, after, delta, settings):
-        sign = "+%d" % delta if delta > 0 else str(delta)
-        role = account.get("role_name") or "-"
-        message = ("【CF点变动】%s\n角色：%s\n%s → %s（%s）\n时间：%s"
-                   % (account["name"], role, _fmt(before), _fmt(after), sign, db.now_str()))
-        self._notify("change", "CF点变动：%s %s → %s" % (account["name"], _fmt(before), _fmt(after)),
-                     message, account, before=before, after=after, delta=delta,
-                     settings=settings, extra=sign)
+        """推一条 CF 点变动通知；文案统一由 build_change_message() 生成。"""
+        change = build_change_message(account, before, after)
+        self._notify("change", change["title"], change["message"], account,
+                     before=before, after=after, delta=delta,
+                     settings=settings, extra=change["extra"])
 
     def _notify(self, event, title, message, account, before=None, after=None,
                 delta=None, settings=None, extra=""):

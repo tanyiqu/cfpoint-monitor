@@ -19,7 +19,7 @@ CF 点监控 —— Flask 后端。
     POST   /api/accounts/<id>/refresh  立即采集一次并落库
     POST   /api/accounts/<id>/keepalive 手动保活
     POST   /api/settings             保存配置
-    POST   /api/webhook/test         测试推送（scene=realtime 变动样例 / fixed 每日汇总样例）
+    POST   /api/webhook/test         测试推送（scene=realtime 变动通知 / fixed 每日汇总，均发当前账号的真实数据）
     GET    /api/events               事件日志
     POST   /api/events/clear         清空日志
 """
@@ -503,26 +503,45 @@ def api_settings_save():
 
 def _daily_test_items():
     """
-    拼一份「固定采集每日通知」的测试素材。
+    「固定采集 → 测试Webhook」的素材：当前账号的真实 24 小时对比数据。
 
-    有启用账号时直接用库里的真实数据（当天存档 + 24 小时前存档，由
-    monitor.daily_items() 统一整理），内容和到点真正收到的那一条一致；
-    一个账号都没有时退回一组演示数据，保证按钮在刚装好、还没添加账号时
-    也能验证 Webhook 是否通。
+    直接复用 monitor.daily_items()（当天值 + 24 小时前基线，与到点真正
+    收到的那条同源），只读不采集接口。一个启用中的账号都没有时返回空列表，
+    由接口层提示先添加账号 —— 不再用演示账号凑一条假通知。
     """
-    items = monitor.daily_items()
-    if items:
-        return items
-    return [
-        {"account": {"name": "主号", "role_name": "孤影"}, "ok": True,
-         "today": 4000, "base": 3956, "base_source": "24h",
-         "status": "ok", "message": "固定采集成功"},
-        {"account": {"name": "小号"}, "ok": True,
-         "today": 1200, "base": 1200, "base_source": "first",
-         "status": "ok", "message": "固定采集成功"},
-        {"account": {"name": "朋友号"}, "ok": False, "today": None, "base": None,
-         "base_source": "none", "status": "expired", "message": "登录态失效"},
-    ]
+    return monitor.daily_items()
+
+
+def _realtime_test_account():
+    """
+    「实时采集 → 测试Webhook」的素材：挑一个真实的账号做变动对比。
+
+    只从「已启用且采集成功」的账号里挑，优先最近真的发生过变动的那一个：
+    before 取该账号最近两条快照里较早的那条，after 取当前 CF 点，
+    因此账号名、角色、前后数值全部来自库里真实数据，与正式推送同构。
+
+    返回 {"account", "before", "after"}；没有任何可用账号时返回 None。
+    """
+    picked = []
+    for account in db.list_accounts(enabled_only=True):
+        after = account.get("cfpoint")
+        if after is None or (account.get("status") or "") != "ok":
+            continue
+        snaps = db.list_snapshots(account["id"], limit=2)   # 旧 -> 新
+        before = snaps[-2]["cfpoint"] if len(snaps) >= 2 else None
+        picked.append({
+            "changed": before is not None and before != after,
+            "last_change": account.get("last_change") or "",
+            "account": account,
+            # 只有一条记录时没有可比的前值，就让前后相等、正文写「持平」
+            "before": after if before is None else before,
+            "after": after,
+        })
+    if not picked:
+        return None
+    # 先按「有没有真实变动」、再按「最近一次变动的时刻」排序，取最优的一条
+    picked.sort(key=lambda item: (item["changed"], item["last_change"]), reverse=True)
+    return picked[0]
 
 
 @app.post("/api/webhook/test")
@@ -531,10 +550,16 @@ def api_webhook_test():
     发送一条**真实**的测试推送（不是本地渲染，会打到配置的 Webhook 地址）。
 
     body.scene 决定文案场景：
-        realtime（默认，兼容旧的 change）模拟一次 CF 点变动，
+        realtime（默认，兼容旧的 change）发一条 CF 点变动通知，
                  对应「采集设置 → 实时采集 → 测试Webhook」；
-        fixed   （兼容旧的 digest）模拟固定采集的每日汇总，
+        fixed   （兼容旧的 digest）发一条固定采集的每日汇总，
                  对应「采集设置 → 固定采集 → 测试Webhook」。
+
+    两种场景都用**当前账号的真实数据**，正文分别由
+    monitor.build_change_message() / monitor.build_daily_digest() 生成，
+    与正式通知同源，不再拼「测试账号 / 3956 → 4000」这类假数据；
+    一个可用账号都没有时直接提示先添加账号。
+
     body 里如果带了完整的配置项（Webhook 页未保存的表单值）会临时覆盖，
     但不会写库；只传 scene 时一律使用已保存的配置。
     """
@@ -547,7 +572,11 @@ def api_webhook_test():
         return err("请先填写 Webhook 地址")
 
     if scene == "fixed":
-        digest = monitor_mod.build_daily_digest(_daily_test_items(),
+        items = _daily_test_items()
+        if not items:
+            return err("还没有启用中的账号，无法生成真实的每日通知；"
+                       "请先在「账号管理」添加账号后再测试")
+        digest = monitor_mod.build_daily_digest(items,
                                                 hour=monitor_mod.fixed_notify_hour(settings))
         ctx = webhook.make_context("digest", digest["title"], digest["message"],
                                    account={"id": None, "name": "全部账号"},
@@ -557,12 +586,18 @@ def api_webhook_test():
             # 测试照样发，但提醒一下：通知开关没开时正式通知仍会被跳过
             warnings.append("固定采集通知开关未启用，正式通知仍会被跳过")
     else:
-        demo = {"id": 0, "name": "测试账号", "role_name": "测试角色", "openid": "TEST0000"}
-        ctx = webhook.make_context(
-            "test", "CF点监控 · 测试推送",
-            "【CF点监控】这是一条测试推送\n账号：测试账号\n示例变动：3956 → 4000（+44）\n时间：%s"
-            % db.now_str(),
-            account=demo, before=3956, after=4000, delta=44, extra="+44")
+        item = _realtime_test_account()
+        if not item:
+            return err("还没有采集成功的账号，无法生成真实的变动通知；"
+                       "请先在「账号管理」添加账号并成功采集一次")
+        account = item["account"]
+        change = monitor_mod.build_change_message(account, item["before"], item["after"])
+        ctx = webhook.make_context("change", change["title"], change["message"],
+                                   account=account, before=item["before"],
+                                   after=item["after"], delta=change["delta"],
+                                   extra=change["extra"])
+        if settings.get("notify_on_change") != "1":
+            warnings.append("「CF 点变化时推送」未启用，正式通知仍会被跳过")
 
     ok, detail = webhook.send(settings, ctx)
     if ok is None:
