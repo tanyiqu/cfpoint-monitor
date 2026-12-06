@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     access_token    TEXT    DEFAULT '',
     appid           TEXT    DEFAULT '',
     role_name       TEXT    DEFAULT '',
+    area            TEXT    DEFAULT '',           -- 所在大区（活动页「大区」）
     level           TEXT    DEFAULT '',
     reg_date        TEXT    DEFAULT '',
     play_cnt        INTEGER DEFAULT 0,
@@ -177,9 +178,24 @@ def conn_ctx():
 def init_db():
     with _WRITE_LOCK, conn_ctx() as conn:
         conn.executescript(SCHEMA)
+        _migrate_account_columns(conn)
         _migrate_schedule_switches(conn)
         for k, v in DEFAULT_SETTINGS.items():
             conn.execute("INSERT OR IGNORE INTO settings(k, v) VALUES(?, ?)", (k, v))
+
+
+def _migrate_account_columns(conn):
+    """
+    给旧库补齐后加的列（CREATE TABLE IF NOT EXISTS 不会改已有表结构）。
+
+    目前只有一列：
+        area  账号绑定的游戏大区，界面「账号管理 → 角色」下方展示。
+              新增账号、Cookie 更换、首次采集成功时会自动查一次，
+              查不到就留空，不阻塞采集。
+    """
+    cols = {row["name"] for row in conn.execute("PRAGMA table_info(accounts)").fetchall()}
+    if "area" not in cols:
+        conn.execute("ALTER TABLE accounts ADD COLUMN area TEXT DEFAULT ''")
 
 
 def _migrate_schedule_switches(conn):
@@ -239,7 +255,7 @@ def rows_to_dicts(rows):
 
 ACCOUNT_FIELDS = [
     "name", "remark", "cookie", "acctype", "openid", "access_token", "appid",
-    "role_name", "level", "reg_date", "play_cnt", "cfpoint", "coins_json",
+    "role_name", "area", "level", "reg_date", "play_cnt", "cfpoint", "coins_json",
     "status", "status_msg", "fail_count", "enabled",
     "last_check", "last_ok", "last_change", "cookie_added_at",
     "cookie_updated_at",

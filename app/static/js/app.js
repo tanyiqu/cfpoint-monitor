@@ -284,7 +284,7 @@
   /* ------------------------------------------------------------ 视图切换 */
   const VIEW_META = {
     dashboard: { title: '总览', desc: '实时监控账号 CF 点变化，变动时通过 Webhook 推送' },
-    accounts: { title: '账号管理', desc: '添加账号、粘贴 Cookie、随时实时预览' },
+    accounts: { title: '账号管理', desc: '添加账号（粘贴 Cookie 或 QQ 扫码）、随时实时预览' },
     settings: { title: '采集设置', desc: '实时 / 固定两种采集方式、每日通知与异常提醒' },
     webhook: { title: 'Webhook', desc: '配置推送目标、请求头与内容模板' },
     logs: { title: '事件日志', desc: '每一次变动与推送结果都有记录' }
@@ -352,7 +352,7 @@
     if (!state.accounts.length) {
       grid.innerHTML = '<div class="empty" style="grid-column:1/-1">' +
         '<div class="big">还没有添加账号</div>' +
-        '<div>点击右上角「添加账号」，粘贴浏览器里复制的 Cookie 即可开始监控</div>' +
+        '<div>点击右上角「添加账号」，粘贴浏览器里复制的 Cookie，或用手机 QQ 扫码即可开始监控</div>' +
         '<div style="margin-top:14px"><button class="btn btn-primary" data-act="add">添加第一个账号</button></div></div>';
       return;
     }
@@ -363,7 +363,7 @@
       return '<div class="acct-card" data-preview="' + a.id + '">' +
         '<div class="top"><div style="min-width:0"><div class="name">' + esc(a.name) + '</div>' +
         '<div class="role">' + (a.role_name ? esc(a.role_name) : '角色信息待获取') +
-        (a.level ? ' · Lv.' + esc(a.level) : '') + '</div></div>' +
+        (a.area ? ' · ' + esc(a.area) : '') + (a.level ? ' · Lv.' + esc(a.level) : '') + '</div></div>' +
         statusPill(a.status, a.enabled) + '</div>' +
         '<div class="mid"><div><div class="num">' + accountValue(a) + '<small>CF 点</small></div>' +
         '<div style="height:14px">' + deltaHtml + '</div></div>' +
@@ -424,12 +424,16 @@
     }
     rows.innerHTML = state.accounts.map((a) => {
       const msg = a.status_msg && a.status !== 'ok' ? '<div class="cell-sub" style="color:#c05555;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(a.status_msg) + '">' + esc(a.status_msg) + '</div>' : '';
+      // 角色下方一行：所在大区（有就高亮）+ 等级 + 场次
+      const subParts = [];
+      if (a.area) subParts.push('<span class="area-tag" title="所在大区">' + esc(a.area) + '</span>');
+      if (a.level) subParts.push('Lv.' + esc(a.level));
+      if (a.play_cnt) subParts.push(fmtNum(a.play_cnt) + ' 场');
       return '<tr>' +
         '<td><div class="cell-title">' + esc(a.name) + '</div><div class="cell-sub">' +
         (a.remark ? esc(a.remark) : (a.openid_tail ? 'openid …' + esc(a.openid_tail) : '—')) + '</div></td>' +
         '<td><div>' + (a.role_name ? esc(a.role_name) : '<span class="muted">—</span>') + '</div>' +
-        '<div class="cell-sub">' + (a.level ? 'Lv.' + esc(a.level) : '') +
-        (a.play_cnt ? (a.level ? ' · ' : '') + fmtNum(a.play_cnt) + ' 场' : '') + '</div></td>' +
+        '<div class="cell-sub">' + (subParts.length ? subParts.join(' · ') : '—') + '</div></td>' +
         '<td class="num"><b>' + accountValue(a) + '</b></td>' +
         '<td>' + statusPill(a.status, a.enabled) + msg + '</td>' +
         '<td class="small muted">' + esc(cookieAge(a)) + '</td>' +
@@ -603,6 +607,17 @@
   }
 
   /* ------------------------------------------------------------ 账号弹窗 */
+  /**
+   * 添加 / 编辑账号弹窗。
+   *
+   * 新增时有两个选项卡：
+   *   cookie —— 粘贴 Cookie（原有方式，行为完全没变）；
+   *   qr     —— QQ 扫码登录：后端取一张活动页同款的 QQ 登录二维码，这里按
+   *             1.6 秒轮询扫码状态；成功后拿到与手工复制等价的 Cookie，
+   *             仍然走同一个 POST /api/accounts，校验 / 角色 / 大区 / 快照
+   *             全部复用原有逻辑。
+   * 编辑时不提供扫码：换 Cookie 已经够用，也避免误把账号换成另一个 QQ。
+   */
   function openAccountModal(account) {
     const isEdit = !!account;
     const mask = document.createElement('div');
@@ -610,8 +625,14 @@
     mask.innerHTML =
       '<div class="modal wide">' +
         '<div class="modal-head"><div><h3>' + (isEdit ? '编辑账号' : '添加账号') + '</h3>' +
-        '<p>' + (isEdit ? '更换 Cookie 后会自动验证并补齐角色信息' : '粘贴完整 Cookie，系统会自动解析 openid / access_token') + '</p></div>' +
+        '<p>' + (isEdit ? '更换 Cookie 后会自动验证并补齐角色信息'
+                        : '粘贴 Cookie，或用手机 QQ 扫码登录') + '</p></div>' +
         '<button class="close-x" data-act="close">×</button></div>' +
+        (isEdit ? '' :
+          '<div class="modal-tabs" id="addTabs">' +
+            '<button class="modal-tab active" data-addtab="cookie" type="button">粘贴 Cookie</button>' +
+            '<button class="modal-tab" data-addtab="qr" type="button">QQ 扫码登录</button>' +
+          '</div>') +
         '<div class="modal-body">' +
           '<div class="form-grid">' +
             '<div class="field"><label>账号名称</label>' +
@@ -619,7 +640,8 @@
               '<div class="hint">仅用于在后台区分，不影响查询</div></div>' +
             '<div class="field"><label>备注 <span class="muted small">（可选）</span></label>' +
               '<input type="text" id="fRemark" placeholder="例如：大号 / 小号 / 朋友号" value="' + esc(isEdit ? account.remark : '') + '"></div>' +
-            '<div class="field full"><label>Cookie' + (isEdit ? ' <span class="muted small">（留空则不修改）</span>' : '') + '</label>' +
+            '<div class="field full" data-pane="cookie"><label>Cookie' +
+              (isEdit ? ' <span class="muted small">（留空则不修改）</span>' : '') + '</label>' +
               '<textarea class="code" id="fCookie" rows="6" placeholder="ptui_loginuin=...; acctype=qc; openid=...; access_token=...; appid=...;"></textarea>' +
               '<div class="hint">' + (isEdit
                 ? '如需更换登录态，粘贴新的完整 Cookie；不填则保持原样。<a href="#" data-act="showcookie">查看当前 Cookie</a>'
@@ -628,6 +650,26 @@
               (account.enabled ? ' checked' : '') + '><span class="track"></span>' +
               '<span class="txt">启用该账号</span></label>' +
               '<div class="hint">停用后不再参与采集，历史数据保留</div></div>' : '') +
+            (isEdit ? '' :
+              '<div class="field full hidden" data-pane="qr">' +
+                '<div class="qr-panel">' +
+                  '<div class="qr-frame">' +
+                    '<img id="qrImg" alt="QQ 登录二维码">' +
+                    '<div class="qr-mask hidden" id="qrMask"></div>' +
+                  '</div>' +
+                  '<div class="qr-info">' +
+                    '<div class="qr-title" id="qrTitle">准备获取二维码</div>' +
+                    '<div class="qr-note" id="qrNote">用手机 QQ 扫描左侧二维码，并在手机上确认登录；' +
+                      '扫码即表示同意把该 QQ 的登录凭证保存在本机数据库（与手工复制 Cookie 等价）。</div>' +
+                    '<div class="inline-actions">' +
+                      '<button class="btn btn-sm" data-act="qrrefresh" type="button">刷新二维码</button>' +
+                      '<span class="small muted" id="qrState"></span>' +
+                    '</div>' +
+                  '</div>' +
+                '</div>' +
+                '<div class="hint" style="margin-top:8px">不是每个账号都能扫码：需要该 QQ 已在手机上登录，' +
+                  '并且在游戏里绑定过大区角色。二维码约 2 分钟过期，过期后点「刷新二维码」即可。</div>' +
+              '</div>') +
           '</div>' +
           '<div id="modalAlert"></div>' +
         '</div>' +
@@ -640,10 +682,143 @@
       '</div>';
     document.body.appendChild(mask);
 
-    const close = () => mask.remove();
+    const qrPane = $('[data-pane="qr"]', mask);
     const alertBox = $('#modalAlert', mask);
     const statusEl = $('#modalStatus', mask);
     const saveBtn = $('[data-act="save"]', mask);
+
+    /* 扫码会话状态：sid 是后端会话 id，cookie 成功后才有值 */
+    const qr = { sid: '', cookie: '', timer: null, status: '' };
+
+    function stopQrTimer() {
+      if (qr.timer) { clearInterval(qr.timer); qr.timer = null; }
+    }
+
+    /* 关弹窗时停掉轮询并让后端丢弃会话，内存里不留 access_token */
+    const close = () => {
+      stopQrTimer();
+      if (qr.sid) api('/api/login/qr/' + qr.sid, { method: 'DELETE' });
+      qr.sid = '';
+      qr.cookie = '';
+      mask.remove();
+    };
+
+    /* 各状态对应的标题 / 说明 / 二维码上的遮罩文案 */
+    const QR_TEXT = {
+      waiting: { title: '等待扫码', note: '打开手机 QQ → 右上角「+」→ 扫一扫，扫描左侧二维码', mask: '' },
+      scanned: { title: '已扫码', note: '请在手机上点「确认登录」，稍等片刻', mask: '已扫码，等待手机确认' },
+      authorizing: { title: '正在登录…', note: 'QQ 已确认，正在换取账号凭证', mask: '正在换取凭证' },
+      success: { title: '扫码成功', note: '已拿到登录凭证，填好名称后点「添加并验证」', mask: '扫码成功' },
+      expired: { title: '二维码已失效', note: '点「刷新二维码」重新获取一张', mask: '已失效' },
+      failed: { title: '扫码失败', note: '刷新二维码重试，或改用「粘贴 Cookie」', mask: '失败' }
+    };
+
+    function renderQr(s) {
+      const status = s.status || 'waiting';
+      qr.status = status;
+      if (s.sid) qr.sid = s.sid;
+      if (s.image) $('#qrImg', mask).src = s.image;
+      if (status === 'success') qr.cookie = s.cookie || '';
+
+      const meta = QR_TEXT[status] || QR_TEXT.waiting;
+      $('#qrTitle', mask).textContent = meta.title;
+      let note = ((status === 'expired' || status === 'failed') && s.message)
+        ? s.message : meta.note;
+      // 失败时把后端的排查轨迹一并显示出来（哪一步挂的、服务端原话），
+      // 反馈问题时截个图就能定位，不用再翻日志
+      if (status === 'failed' && s.trace && s.trace.length) {
+        note += '\n排查：' + s.trace.join('；');
+      }
+      $('#qrNote', mask).textContent = note;
+
+      const qrMask = $('#qrMask', mask);
+      const showMask = status !== 'waiting';
+      qrMask.className = 'qr-mask' + (showMask ? '' : ' hidden') +
+        (status === 'success' ? ' ok' : (status === 'expired' || status === 'failed' ? ' bad' : ''));
+      if (status === 'success') qrMask.innerHTML = '<div class="qr-mark">✓</div><div>' + esc(meta.mask) + '</div>';
+      else if (status === 'expired' || status === 'failed') qrMask.innerHTML = '<div class="qr-mark">!</div><div>' + esc(meta.mask) + '</div>';
+      else if (showMask) qrMask.innerHTML = '<span class="spin"></span><div>' + esc(meta.mask) + '</div>';
+
+      let stateText = '';
+      if (status === 'success') {
+        stateText = '已登录' + (s.nickname ? '：' + s.nickname : '') +
+          (s.openid_tail ? ' · openid …' + s.openid_tail : '');
+      } else if (status === 'waiting' || status === 'scanned') {
+        stateText = s.expires_in ? '二维码 ' + s.expires_in + ' 秒后失效' : '';
+      }
+      // 失败 / 失效的原因已经写在上面的说明里，这里不再重复一遍
+      $('#qrState', mask).textContent = stateText;
+    }
+
+    /* 新建会话并取第一张二维码 */
+    async function startQr() {
+      stopQrTimer();
+      if (qr.sid) api('/api/login/qr/' + qr.sid, { method: 'DELETE' });   // 丢掉上一个会话
+      qr.sid = '';
+      qr.cookie = '';
+      $('#qrImg', mask).removeAttribute('src');
+      $('#qrTitle', mask).textContent = '正在获取二维码…';
+      $('#qrNote', mask).textContent = '正在向 QQ 登录服务申请二维码';
+      $('#qrState', mask).textContent = '';
+      $('#qrMask', mask).className = 'qr-mask';
+      $('#qrMask', mask).innerHTML = '<span class="spin"></span>';
+
+      const d = await api('/api/login/qr', { method: 'POST' });
+      if (!d.ok || !d.session) {
+        $('#qrTitle', mask).textContent = '获取二维码失败';
+        $('#qrNote', mask).textContent = d.message || '请检查网络后重试';
+        $('#qrMask', mask).className = 'qr-mask bad';
+        $('#qrMask', mask).innerHTML = '<div class="qr-mark">!</div><div>获取失败</div>';
+        return;
+      }
+      renderQr(d.session);
+      qr.timer = setInterval(pollQr, 1600);
+    }
+
+    /* 轮询扫码状态；到终态（成功 / 失效 / 失败）就停表 */
+    async function pollQr() {
+      if (!qr.sid) return;
+      const d = await api('/api/login/qr/' + qr.sid);
+      if (!d.ok || !d.session) {
+        stopQrTimer();
+        qr.sid = '';
+        $('#qrTitle', mask).textContent = '扫码会话已失效';
+        $('#qrNote', mask).textContent = d.message || '请点「刷新二维码」重新开始';
+        $('#qrMask', mask).className = 'qr-mask bad';
+        $('#qrMask', mask).innerHTML = '<div class="qr-mark">!</div><div>会话失效</div>';
+        return;
+      }
+      renderQr(d.session);
+      if (['success', 'expired', 'failed'].indexOf(d.session.status) >= 0) stopQrTimer();
+    }
+
+    /* 换一张二维码：会话还在就原地刷新，会话没了就重新开一个 */
+    async function refreshQr() {
+      if (!qr.sid) return startQr();
+      stopQrTimer();
+      const d = await api('/api/login/qr/' + qr.sid + '/refresh', { method: 'POST' });
+      if (!d.ok || !d.session) return startQr();
+      renderQr(d.session);
+      qr.timer = setInterval(pollQr, 1600);
+    }
+
+    /* 切换「粘贴 Cookie」/「QQ 扫码登录」；切到扫码才开始取二维码 */
+    function switchAddTab(name) {
+      $$('#addTabs .modal-tab', mask).forEach((b) => {
+        b.classList.toggle('active', b.dataset.addtab === name);
+      });
+      $$('[data-pane]', mask).forEach((p) => {
+        p.classList.toggle('hidden', p.dataset.pane !== name);
+      });
+      if (name === 'qr') startQr();
+      else stopQrTimer();
+    }
+
+    if (!isEdit) {
+      $$('#addTabs .modal-tab', mask).forEach((b) => {
+        b.onclick = () => switchAddTab(b.dataset.addtab);
+      });
+    }
 
     mask.addEventListener('click', (e) => {
       const act = e.target.dataset.act;
@@ -655,20 +830,27 @@
           else toast(d.message || '读取失败', 'bad');
         });
       }
+      if (act === 'qrrefresh') { refreshQr(); return; }
       if (act === 'save') submit(false);
     });
 
     async function submit(force) {
-      const cookie = $('#fCookie', mask).value.trim();
+      // 扫码模式下用后端换回来的 Cookie，其余流程与粘贴 Cookie 完全一致
+      const qrMode = !isEdit && qrPane && !qrPane.classList.contains('hidden');
+      const cookie = qrMode ? qr.cookie : $('#fCookie', mask).value.trim();
       const name = $('#fName', mask).value.trim();
       const remark = $('#fRemark', mask).value.trim();
-      if (!isEdit && !cookie) { alertBox.innerHTML = '<div class="alert warn">请先粘贴 Cookie</div>'; return; }
+      if (!isEdit && !cookie) {
+        alertBox.innerHTML = '<div class="alert warn">'
+          + (qrMode ? '请先用手机 QQ 完成扫码登录' : '请先粘贴 Cookie') + '</div>';
+        return;
+      }
       if (isEdit && !cookie && !name && remark === account.remark) {
         // 仍允许提交启停状态
       }
       saveBtn.disabled = true;
       saveBtn.innerHTML = '<span class="spin"></span> 处理中…';
-      statusEl.textContent = '正在验证 Cookie…';
+      statusEl.textContent = qrMode ? '正在验证扫码得到的登录凭证…' : '正在验证 Cookie…';
       alertBox.innerHTML = '';
 
       let data;
@@ -731,6 +913,24 @@
     };
     mask.addEventListener('click', (e) => {
       if (e.target === mask || e.target.dataset.act === 'close') return close();
+      // 「所在大区」旁的刷新：只查大区，不查 CF 点、不写快照
+      if (e.target.dataset.act === 'area') {
+        e.preventDefault();
+        const link = e.target;
+        link.textContent = '查询中…';
+        api('/api/accounts/' + id + '/area', { method: 'POST' }).then((d) => {
+          if (d.ok && d.area) {
+            $('#pvArea', mask).innerHTML = esc(d.area);
+            toast('所在大区：' + d.area, 'ok');
+            loadState(true);
+          } else {
+            $('#pvArea', mask).innerHTML = '<span class="muted">未获取</span>';
+            toast(d.message || '没有查到所在大区', 'bad', 5000);
+          }
+          link.textContent = '刷新';
+        });
+        return;
+      }
       if (e.target.dataset.act === 'refresh') {
         api('/api/accounts/' + id + '/refresh', { method: 'POST' }).then((d) => {
           if (d.ok) {
@@ -799,6 +999,9 @@
       '<div class="coin-grid">' + (coinCells || '<div class="cell"><div class="k">无数据</div></div>') + '</div>' +
       '<dl class="kv-list">' +
         '<dt>角色名</dt><dd>' + esc(personal.roleName || acc.role_name || '—') + '</dd>' +
+        '<dt>所在大区</dt><dd><span id="pvArea">' +
+          (acc.area ? esc(acc.area) : '<span class="muted">未获取</span>') +
+          '</span> <a href="#" data-act="area" class="small">刷新</a></dd>' +
         '<dt>军衔等级</dt><dd>' + esc(personal.lev || acc.level || '—') + '</dd>' +
         '<dt>注册时间</dt><dd>' + esc(personal.regDate || acc.reg_date || '—') + '</dd>' +
         '<dt>对局次数</dt><dd>' + (personal.playCnt != null ? fmtNum(personal.playCnt) + ' 场' : (acc.play_cnt ? fmtNum(acc.play_cnt) + ' 场' : '—')) + '</dd>' +
@@ -1096,7 +1299,12 @@
       if (e.key === 'Escape') {
         const masks = $$('.modal-mask');
         if (masks.length) {
-          masks[masks.length - 1].remove();
+          // 走弹窗自己的关闭逻辑（扫码会话要停轮询并销毁，不能直接 remove）
+          const last = masks[masks.length - 1];
+          const btn = last.querySelector('[data-act="close"]')
+            || last.querySelector('[data-act="cancel"]');
+          if (btn) btn.click();
+          else last.remove();
           if (/^#\/accounts\/\d+/.test(location.hash)) history.replaceState(null, '', '#/accounts');
         }
       }

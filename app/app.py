@@ -10,7 +10,11 @@ CF 点监控 —— Flask 后端。
 --------
     GET    /                         后台页面
     GET    /api/state                全量状态（账号 + 配置 + 汇总 + 调度状态）
-    POST   /api/accounts             新增账号
+    POST   /api/login/qr             新建 QQ 扫码登录会话，返回二维码（data URI）
+    GET    /api/login/qr/<sid>       轮询扫码状态（waiting/scanned/success…）
+    POST   /api/login/qr/<sid>/refresh 同一会话换一张二维码
+    DELETE /api/login/qr/<sid>       关闭扫码会话
+    POST   /api/accounts             新增账号（Cookie 或扫码拿到的 Cookie）
     PUT    /api/accounts/<id>        修改账号（名称 / 备注 / Cookie / 启停）
     DELETE /api/accounts/<id>        删除账号
     GET    /api/accounts/<id>/cookie 查看完整 Cookie（编辑时回填）
@@ -18,6 +22,7 @@ CF 点监控 —— Flask 后端。
     GET    /api/accounts/<id>/history 历史快照
     POST   /api/accounts/<id>/refresh  立即采集一次并落库
     POST   /api/accounts/<id>/keepalive 手动保活
+    POST   /api/accounts/<id>/area    刷新账号「所在大区」
     POST   /api/settings             保存配置
     POST   /api/webhook/test         测试推送（scene=realtime 变动通知 / fixed 每日汇总，均发当前账号的真实数据）
     GET    /api/events               事件日志
@@ -36,6 +41,7 @@ from flask import Flask, jsonify, render_template, request
 import cf_client
 import db
 import monitor as monitor_mod
+import qq_login
 import webhook
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -96,6 +102,7 @@ def serialize_account(account, with_spark=True):
         "name": account["name"],
         "remark": account.get("remark") or "",
         "role_name": account.get("role_name") or "",
+        "area": account.get("area") or "",
         "level": account.get("level") or "",
         "reg_date": account.get("reg_date") or "",
         "play_cnt": account.get("play_cnt") or 0,
@@ -288,7 +295,7 @@ def api_account_create():
 
     force = bool(data.get("force"))
     status, status_msg, role_name, level, reg_date, play_cnt = "unknown", "", "", "", "", 0
-    cfpoint, coins_json = None, ""
+    cfpoint, coins_json, area = None, "", ""
 
     try:
         result = cf_client.query(cookie, timeout=15)
@@ -301,6 +308,12 @@ def api_account_create():
         reg_date = str(personal.get("regDate") or "")
         play_cnt = monitor_mod._to_int(personal.get("playCnt"), 0)
         status = "ok"
+        # 顺手查一次所在大区：只是账号档案的补充信息，查不到（未绑定 / 临时
+        # 失败）都不影响添加，界面会显示「未获取」，之后采集时还会自动补。
+        try:
+            area = cf_client.query_area(cookie, timeout=15).get("area_name") or ""
+        except cf_client.CFError:
+            area = ""
     except cf_client.CFError as exc:
         if not force:
             return err("Cookie 校验失败：%s" % exc, code=422, need_force=True,
@@ -319,6 +332,7 @@ def api_account_create():
         "access_token": creds["access_token"],
         "appid": creds["appid"],
         "role_name": role_name,
+        "area": area,
         "level": level,
         "reg_date": reg_date,
         "play_cnt": play_cnt,
@@ -382,6 +396,8 @@ def api_account_update(account_id):
             "status": "unknown",
             "status_msg": "",
             "fail_count": 0,
+            # 换了登录态可能就是另一个角色，大区先清空，下面重新校验时会补查
+            "area": "",
         })
 
     if not fields:
@@ -389,9 +405,10 @@ def api_account_update(account_id):
 
     db.update_account(account_id, **fields)
 
-    # 换了 Cookie 就立刻验一次，把角色名 / 当前点数补齐
+    # 换了 Cookie 就立刻验一次，把角色名 / 当前点数 / 所在大区补齐
     result = None
     if "cookie" in fields:
+        monitor.reset_area_backoff(account_id)
         result = monitor.check_account(account_id, source="manual", notify=False)
         monitor.reschedule()
 
@@ -484,6 +501,69 @@ def api_account_keepalive(account_id):
     result = monitor.keepalive(account_id)
     return jsonify({"ok": result["ok"], "detail": result["detail"],
                     "message": "保活请求已发出" if result["ok"] else "保活请求失败"}), 200
+
+
+@app.post("/api/accounts/<int:account_id>/area")
+def api_account_area(account_id):
+    """
+    刷新「所在大区」：只查大区，不查 CF 点、不写快照。
+
+    「实时预览」抽屉里的大区旁边有个「刷新」链接调它，用于账号在游戏里
+    转区 / 换角色之后手动同步一次。
+    """
+    if not db.get_account(account_id):
+        return err("账号不存在", 404)
+    result = monitor.refresh_area(account_id)
+    return jsonify({"ok": bool(result.get("ok")), "area": result.get("area") or "",
+                    "kind": result.get("kind") or "",
+                    "message": result.get("message") or ""}), 200
+
+
+# ================================================================ 扫码登录
+# 扫码链路本身在 qq_login.py：这里只负责「开一个会话 / 轮询状态 / 换二维码」，
+# 成功后把拼好的 Cookie 交回前端，由前端走同一个 POST /api/accounts 新增账号，
+# 校验、角色、大区、快照全部复用原有逻辑。
+
+
+@app.post("/api/login/qr")
+def api_login_qr_create():
+    """新建一次扫码会话，返回二维码（base64 data URI）与会话 id。"""
+    try:
+        session = qq_login.create_session()
+    except qq_login.QrLoginError as exc:
+        return err("获取二维码失败：%s" % exc, 502)
+    except Exception as exc:                        # 兜底，避免 500 页面
+        return err("获取二维码失败：%s" % exc, 502)
+    return jsonify({"ok": True, "session": session.snapshot()})
+
+
+@app.get("/api/login/qr/<sid>")
+def api_login_qr_poll(sid):
+    """轮询扫码状态：waiting / scanned / authorizing / success / expired / failed。"""
+    session = qq_login.get_session(sid)
+    if not session:
+        return err("扫码会话已失效，请刷新二维码", 404)
+    return jsonify({"ok": True, "session": session.poll()})
+
+
+@app.post("/api/login/qr/<sid>/refresh")
+def api_login_qr_refresh(sid):
+    """同一会话里换一张二维码（过期后不用重新走登录态）。"""
+    session = qq_login.get_session(sid)
+    if not session:
+        return err("扫码会话已失效，请重新获取二维码", 404)
+    try:
+        snapshot = session.refresh()
+    except qq_login.QrLoginError as exc:
+        return err("刷新二维码失败：%s" % exc, 502)
+    return jsonify({"ok": True, "session": snapshot})
+
+
+@app.delete("/api/login/qr/<sid>")
+def api_login_qr_drop(sid):
+    """关闭扫码会话（关弹窗 / 添加成功后调用），顺手清掉内存里的凭证。"""
+    qq_login.drop_session(sid)
+    return jsonify({"ok": True, "message": "扫码会话已关闭"})
 
 
 # ================================================================ 配置

@@ -77,6 +77,10 @@ FIXED_COLLECT_MINUTE = 0
 # 固定采集每日通知的默认小时（早上 8 点）
 DEFAULT_NOTIFY_HOUR = 8
 
+# 「所在大区」查不到时的重试间隔：账号还没绑定大区会一直失败，
+# 这里按 6 小时退避一次，免得每轮采集都多打一个接口。
+AREA_RETRY_SECONDS = 6 * 3600
+
 STATUS_TEXT = {
     "ok": "正常",
     "expired": "Cookie 失效",
@@ -301,6 +305,8 @@ class Monitor:
         self.last_keep_at = 0.0
         self.last_activity = ""
         self._last_prune = 0.0
+        # 账号 id -> 下次允许再试查「所在大区」的时间戳（失败退避用）
+        self._area_retry_at = {}
 
     # ------------------------------------------------------------ 线程管理
     def start(self):
@@ -576,12 +582,14 @@ class Monitor:
                 err = cf_client.CFError("查询异常：%s" % exc, "error")
                 return self._handle_failure(account, err, settings, notify, started)
 
-            return self._handle_success(account, result, settings, notify, notify_change, started)
+            return self._handle_success(account, result, settings, notify, notify_change,
+                                        started, timeout)
 
         finally:
             lock.release()
 
-    def _handle_success(self, account, result, settings, notify, notify_change, started):
+    def _handle_success(self, account, result, settings, notify, notify_change, started,
+                        timeout=None):
         coins = result["coins"] or {}
         personal = result["personal"] or {}
         new_point = _to_int(coins.get("cfPoint"))
@@ -608,6 +616,10 @@ class Monitor:
             fields["play_cnt"] = _to_int(personal.get("playCnt"), 0)
         if changed:
             fields["last_change"] = db.now_str()
+        # 老账号（本功能上线前加的）还没有大区，顺手补一次；失败静默
+        area = self._maybe_fill_area(account, timeout)
+        if area:
+            fields["area"] = area
 
         db.update_account(account["id"], **fields)
         db.add_snapshot(account["id"], new_point, fields["coins_json"])
@@ -673,6 +685,54 @@ class Monitor:
             "kind": exc.kind,
             "duration": time.time() - started,
         }
+
+    # ------------------------------------------------------------ 所在大区
+    def _maybe_fill_area(self, account, timeout=None):
+        """
+        账号还没有「所在大区」时补查一次，查到就返回大区名（由调用方写库）。
+
+        失败一律静默并退避 AREA_RETRY_SECONDS：没绑定大区的账号会一直报
+        99998，不能每轮采集都再打一个接口。Cookie 更换后由 app 层把
+        area 清空，这里会重新查一次。
+        """
+        if (account.get("area") or "").strip():
+            return ""
+        now = time.time()
+        account_id = account.get("id")
+        if now < self._area_retry_at.get(account_id, 0):
+            return ""
+        self._area_retry_at[account_id] = now + AREA_RETRY_SECONDS
+        try:
+            info = cf_client.query_area(account["cookie"],
+                                        timeout=_clamp(timeout, 5, 60, 15))
+        except Exception:                            # 大区只是附加信息，失败不影响采集
+            return ""
+        return info.get("area_name") or ""
+
+    def reset_area_backoff(self, account_id):
+        """换 Cookie 后清掉大区查询的失败退避，允许立刻重查一次。"""
+        self._area_retry_at.pop(account_id, None)
+
+    def refresh_area(self, account_id, timeout=15):
+        """
+        手动刷新某个账号的所在大区（不查 CF 点、不写快照）。
+
+        返回 {"ok", "area", "kind", "message"}，供「实时预览」里的刷新按钮用。
+        """
+        account = db.get_account(account_id)
+        if not account:
+            return {"ok": False, "area": "", "message": "账号不存在"}
+        try:
+            info = cf_client.query_area(account["cookie"], timeout=timeout)
+        except cf_client.CFError as exc:
+            return {"ok": False, "area": "", "kind": exc.kind, "message": str(exc)}
+        except Exception as exc:
+            return {"ok": False, "area": "", "kind": "error", "message": "查询异常：%s" % exc}
+
+        db.update_account(account_id, area=info.get("area_name") or "")
+        self._area_retry_at.pop(account_id, None)    # 手动查到了，清掉退避
+        return {"ok": True, "area": info.get("area_name") or "",
+                "role_name": info.get("role_name") or "", "message": "所在大区已更新"}
 
     # ------------------------------------------------------------ 保活
     def _keepalive_all(self, settings):
